@@ -33,6 +33,9 @@ async function decodedMs(file: string): Promise<number> {
 
 /** Takes -> one mono AAC .m4a, laid out on the timeline (appended takes in order; "reemplazar" takes over the
  *  part they were recorded over). Re-encoded, so takes with different init segments join cleanly. */
+/** Bring speech to a normal listening level (the iPad mic in a web page records quietly): mono, loudness -16 LUFS, peaks under -1.5 dB. */
+const LEVEL = "aformat=channel_layouts=mono,loudnorm=I=-16:TP=-1.5:LRA=11";
+
 export async function buildAudio(r: Rec, outDir: string): Promise<{ file: string; durationMs: number }> {
   const takes = liveTakes(r);
   if (!takes.length) throw new Error("la grabación no tiene audio");
@@ -49,7 +52,7 @@ export async function buildAudio(r: Rec, outDir: string): Promise<{ file: string
   for (const p of pieces) args.push("-fflags", "+genpts+discardcorrupt", "-i", files.get(p.take)!);
   const whole = (p: Piece) => p.src0 === 0 && p.src1 === tl.find((t) => t.n === p.take)!.durMs;
   const filter = pieces.map((p, i) => whole(p) ? `[${i}:a]anull[p${i}]` : `[${i}:a]atrim=start=${(p.src0 / 1000).toFixed(3)}:end=${(p.src1 / 1000).toFixed(3)},asetpts=PTS-STARTPTS[p${i}]`).join(";")
-    + ";" + pieces.map((_, i) => `[p${i}]`).join("") + `concat=n=${pieces.length}:v=0:a=1[a]`;
+    + ";" + pieces.map((_, i) => `[p${i}]`).join("") + `concat=n=${pieces.length}:v=0:a=1,${LEVEL}[a]`;
   args.push("-filter_complex", filter, "-map", "[a]", "-ac", "1", "-ar", "44100", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", out);
   const res = await ff(args);
   if (res.code !== 0 || !fs.existsSync(out) || fs.statSync(out).size < 1000) throw new Error(`ffmpeg no pudo unir el audio: ${res.err.split("\n").filter(Boolean).slice(-3).join(" | ")}`);

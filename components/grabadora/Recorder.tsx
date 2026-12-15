@@ -172,7 +172,7 @@ export default function Recorder() {
 
   const getStream = async () => {
     if (stream.current && stream.current.getAudioTracks().some((t) => t.readyState === "live" && !t.muted)) return stream.current;
-    const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true } });
+    const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true, channelCount: 1 } });
     s.getAudioTracks().forEach((t) => { t.onended = () => onMicLost(); });
     stream.current = s; meter(s); return s;
   };
