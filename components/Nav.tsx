@@ -5,10 +5,10 @@ import { useEffect, useState } from "react";
 import { IconMoon, IconSun } from "./icons";
 
 const items = [
-  { href: "/", label: "Preguntar" },
-  { href: "/series", label: "Shiurim" },
-  { href: "/champinones", label: "Champiñones" },
+  { href: "/", label: "Clases" },
   { href: "/maamarim", label: "Maamarim" },
+  { href: "/preguntar", label: "Preguntar" },
+  { href: "/champinones", label: "Champiñones" },
 ];
 
 function ThemeToggle() {
@@ -44,11 +44,11 @@ export default function Nav() {
       <div className="header-in">
         <Link href="/" className="brand" aria-label="ברכות שר לשמחה — inicio">
           <span className="brand-he he" dir="rtl" lang="he">ברכות שר לשמחה</span>
-          <span className="brand-es">Shiurim de Guemará</span>
+          <span className="brand-es">Shiurim y maamarim</span>
         </Link>
         <nav className="nav" aria-label="Principal">
           {items.map((i) => {
-            const on = i.href === "/" ? path === "/" : i.href === "/series" ? path.startsWith("/series") || path.startsWith("/c/") || path.startsWith("/shiur") : path.startsWith(i.href);
+            const on = i.href === "/" ? path === "/" || path.startsWith("/series") || path.startsWith("/c/") || path.startsWith("/shiur") : path.startsWith(i.href);
             return <Link key={i.href} href={i.href} className={on ? "navlink on" : "navlink"} aria-current={on ? "page" : undefined}>{i.label}</Link>;
           })}
         </nav>

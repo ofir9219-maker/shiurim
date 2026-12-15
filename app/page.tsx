@@ -1,45 +1,20 @@
 import Link from "next/link";
-import AgentChat from "../components/agent/AgentChat";
+import { redirect } from "next/navigation";
 import { publishedSeries } from "../lib/series";
-import { listCards } from "../lib/maamarim/store";
+import SeriesView from "../components/SeriesView";
 
 export const dynamic = "force-dynamic";
-export const metadata = { title: { absolute: "ברכות שר לשמחה — Shiurim y maamarim" } };
+export const metadata = { title: { absolute: "ברכות שר לשמחה — Shiurim" } };
 
-/** Home: the site-wide AI chat (plans, reads sources in parallel, verified citations), then the series and the library. */
+/** Home: the classes (Berajot first; tabs switch series). The AI chat lives at /preguntar. */
 export default async function Home({ searchParams }: { searchParams: Promise<{ q?: string }> }) {
-  const sp = await searchParams;
-  const series = publishedSeries();
-  const maamarim = listCards().length;
-  return (
-    <>
-      <section className="home-hero" aria-labelledby="hero-title">
-        <span className="eyebrow">Shiurim · Maamarim</span>
-        <h1 id="hero-title" className="hero-title" dir="rtl" lang="he">ברכות שר לשמחה</h1>
-        <p className="lead">Pregunta lo que quieras: la respuesta se arma con las clases y los maamarim del sitio, con citas verificadas que te llevan al pasaje o al segundo exacto del audio.</p>
-      </section>
-      <AgentChat initialQuestion={typeof sp.q === "string" ? sp.q.slice(0, 500) : undefined} />
-      <section className="home-series" aria-label="Series y biblioteca">
-        <h2>Series de clases</h2>
-        <ul className="cards">
-          {series.map((s) => (
-            <li key={s.slug}>
-              <Link href={`/c/${s.slug}`} className="card class-card">
-                <span className="top"><span className="badge">{s.count} {s.count === 1 ? "clase" : "clases"}</span><span className="dur grow">~{s.hours || "<1"} h</span></span>
-                <span className="card-title" dir="auto" style={{ textAlign: "start" }}>{s.title}</span>
-                {s.description && <span className="summary clamp2">{s.description}</span>}
-              </Link>
-            </li>
-          ))}
-          <li>
-            <Link href="/maamarim" className="card class-card">
-              <span className="top"><span className="badge">{maamarim}</span><span className="dur grow">maamarim</span></span>
-              <span className="card-title" dir="rtl" lang="he" style={{ textAlign: "start" }}>ספריית המאמרים</span>
-              <span className="summary clamp2">Biblioteca digital de maamarim por categorías.</span>
-            </Link>
-          </li>
-        </ul>
-      </section>
-    </>
-  );
+  const q = (await searchParams).q;
+  if (typeof q === "string" && q.trim()) {
+    // Old links "/?q=..." went to the chat that used to be here.
+    redirect(`/preguntar?q=${encodeURIComponent(q.trim().slice(0, 500))}`);
+  }
+  const all = publishedSeries();
+  const first = all.find((s) => s.slug === "berajot") ?? all[0];
+  if (!first) return <div className="state"><h2>No hay clases todavía</h2><p><Link href="/maamarim">Ver los maamarim</Link></p></div>;
+  return <SeriesView series={first} />;
 }

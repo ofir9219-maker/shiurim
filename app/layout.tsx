@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 };
 export const viewport: Viewport = {
   width: "device-width", initialScale: 1, viewportFit: "cover",
-  themeColor: [{ media: "(prefers-color-scheme: light)", color: "#f5efe0" }, { media: "(prefers-color-scheme: dark)", color: "#0e1424" }],
+  themeColor: [{ media: "(prefers-color-scheme: light)", color: "#f7f5f0" }, { media: "(prefers-color-scheme: dark)", color: "#0e1424" }],
 };
 
 // Sets the saved theme before first paint (no flash). "light" | "dark"; absent = follow the system.
