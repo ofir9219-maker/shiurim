@@ -66,6 +66,7 @@ export default function Recorder() {
   const pumping = useRef(false); const pumpAgain = useRef(false);
   const audioCtx = useRef<AudioContext | null>(null);
   const level = useRef(0);
+  const loud = useRef(-20);
   const lastPeak = useRef(-1);
   const raf = useRef(0);
   const stopped = useRef<Promise<void> | null>(null);
@@ -149,11 +150,14 @@ export default function Recorder() {
       const an = ctx.createAnalyser(); an.fftSize = 1024; ctx.createMediaStreamSource(s).connect(an);
       const buf = new Float32Array(an.fftSize);
       const tick = () => {
-        // Speech level as RMS, on a log scale like Voice Memos (about -50 dB = silent bar, -10 dB = full bar).
-        an.getFloatTimeDomainData(buf); let sum = 0; for (const v of buf) sum += v * v;
-        const db = 20 * Math.log10(Math.sqrt(sum / buf.length) + 1e-9);
-        const target = Math.max(0, Math.min(1, (db + 50) / 40));
-        level.current = target > level.current ? target : level.current * 0.85 + target * 0.15;
+        // Peak level in dB, scaled against the loudest recent speech (like Voice Memos): normal talking fills
+        // most of the height, silence stays a small bar, whatever the iPad's microphone gain is.
+        an.getFloatTimeDomainData(buf); let pk = 0; for (const v of buf) { const a = Math.abs(v); if (a > pk) pk = a; }
+        const db = 20 * Math.log10(pk + 1e-9);
+        loud.current = Math.max(db, loud.current - 0.02, -36);           // slowly forgets a loud moment
+        const floor = loud.current - 32;                                  // 32 dB below the loudest = silence
+        const target = Math.pow(Math.max(0, Math.min(1, (db - floor) / (loud.current - floor + 1))), 1.3) * 0.95;
+        level.current = target > level.current ? target : level.current * 0.7 + target * 0.3;
         const c = cur.current;
         if (c && rec.current && rec.current.state === "recording") {
           const i = Math.floor((recBase.current + Date.now() - takeStart.current) / PEAK_MS);
