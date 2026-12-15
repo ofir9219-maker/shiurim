@@ -9,6 +9,7 @@ import { r2Put, r2Ready, publicUrl } from "../ingest/r2";
 import { assemblyTranscribe } from "../ingest/assembly";
 import { DEFAULT_FAL_MODEL, DEFAULT_LANGUAGE } from "../center/fal-models";
 import { compose, type Piece, type TLTake } from "./timeline";
+import { extractTakeAudio } from "./video";
 import { getRec, joinTake, listRecs, liveTakes, patchRec, removeTakes, saveTranscript, wordsToSegments, type Rec } from "./store";
 
 const running = new Set<string>();
@@ -42,7 +43,9 @@ export async function buildAudio(r: Rec, outDir: string): Promise<{ file: string
   fs.mkdirSync(outDir, { recursive: true });
   const files = new Map<number, string>(); const tl: TLTake[] = [];
   for (const t of takes) {
-    const f = path.join(outDir, `take-${t.n}${r.ext}`); joinTake(r.id, t.n, f); files.set(t.n, f);
+    const f = path.join(outDir, `take-${t.n}${r.video ? ".m4a" : r.ext}`);
+    if (r.video) await extractTakeAudio(r.id, t.n, f); else joinTake(r.id, t.n, f);
+    files.set(t.n, f);
     tl.push({ n: t.n, durMs: await decodedMs(f), ref: t.ref ?? null });
   }
   const { pieces } = compose(tl);

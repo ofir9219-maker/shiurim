@@ -4,6 +4,7 @@ import { getCenter, listCollections } from "../center/collections";
 import { getRec, getTranscript, listRecs, patchRec, fmtMs, type Rec } from "./store";
 import { audioToDrive, folderInfo } from "./drive";
 import { processRec } from "./process";
+import { videoToDrive } from "./video";
 
 const TZ = process.env.GRABADORA_TZ || "America/Mexico_City";
 const local = (iso?: string) => iso ? new Date(iso).toLocaleString("es-MX", { timeZone: TZ, weekday: "long", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
@@ -32,8 +33,15 @@ export const GRABADORA_TOOLS = [
   },
   {
     name: "grabadora_guardar_en_drive",
-    description: "Copia el audio final de una grabación ya transcrita a una carpeta de Drive con el nombre dado (.m4a). Guarda en la grabación la carpeta elegida.",
-    inputSchema: { type: "object", required: ["id", "carpeta_id", "nombre"], properties: { id: { type: "string" }, carpeta_id: { type: "string" }, nombre: { type: "string", description: "Nombre del archivo, sin extensión." } } },
+    description: "Copia el audio final de una grabación ya transcrita a una carpeta de Drive con el nombre dado (.m4a). Guarda en la grabación la carpeta elegida. Si la grabación es VIDEO, además sube el video (.mp4) a esa misma carpeta en segundo plano y lo borra del almacenamiento temporal; el video se queda solo en Drive y nunca se publica en el sitio. Vuelve a llamarla para reintentar si el video quedó con error.",
+    inputSchema: { type: "object", required: ["id", "carpeta_id", "nombre"], properties: { id: { type: "string" }, carpeta_id: { type: "string" }, nombre: { type: "string", description: "Nombre del archivo, sin extensión." },
+      carpeta_video_id: { type: "string", description: "Solo video: carpeta de Drive para el video (por ejemplo la carpeta Spotify). Si falta, va a carpeta_id." },
+      nombre_video: { type: "string", description: "Solo video: nombre exacto del .mp4, sin extensión (por ejemplo el nombre del episodio). Si falta: '<nombre> (video)'." } } },
+  },
+  {
+    name: "grabadora_guardar_video",
+    description: "Solo para grabaciones de VIDEO: sube el video (.mp4) a la carpeta de Drive dada con el nombre exacto dado, en segundo plano, y lo borra del almacenamiento temporal. No necesita que el audio esté en Drive. Sirve también para reintentar si el video quedó con error. El video nunca se publica en el sitio. Revisa el estado con grabadora_listar.",
+    inputSchema: { type: "object", required: ["id", "carpeta_id", "nombre"], properties: { id: { type: "string" }, carpeta_id: { type: "string" }, nombre: { type: "string", description: "Nombre exacto del .mp4, sin extensión." } } },
   },
   {
     name: "grabadora_marcar",
@@ -44,7 +52,7 @@ export const GRABADORA_TOOLS = [
 
 const text = (t: string, isError = false) => ({ content: [{ type: "text", text: t }], ...(isError ? { isError: true } : {}) });
 const line = (r: Rec) => [
-  `${r.id}  [${r.status}]`, `inicio: ${local(r.createdAt)}`, r.endedAt ? `fin: ${local(r.endedAt)}` : null,
+  `${r.id}  [${r.status}]`, r.video ? `VIDEO ${r.video.quality}p (solo Drive, nunca al sitio)${r.video.drive ? `, video en Drive: ${r.video.drive}` : ""}${r.video.driveNames?.length ? ` (${r.video.driveNames.join(", ")})` : ""}${r.video.driveError ? `, error del video: ${r.video.driveError}` : ""}` : null, `inicio: ${local(r.createdAt)}`, r.endedAt ? `fin: ${local(r.endedAt)}` : null,
   r.durationMs ? `duración: ${fmtMs(r.durationMs)}` : null, r.title ? `título: ${r.title}` : null,
   r.folderName ? `carpeta: ${r.folderName}` : null, r.driveName ? `archivo: ${r.driveName}` : null, r.nota ? `nota: ${r.nota}` : null, r.error ? `error: ${r.error}` : null,
 ].filter(Boolean).join(" · ");
@@ -83,13 +91,37 @@ export async function callGrabadoraTool(name: string, args: Record<string, unkno
       const r = getRec(id); if (!r) return text("Grabación no encontrada.", true);
       const folderId = String(args.carpeta_id ?? ""), nombre = String(args.nombre ?? "").trim();
       if (!folderId || !nombre) return text("Faltan carpeta_id o nombre.", true);
-      if (r.driveFileId) return text(`Ya está en Drive: ${r.driveName} (carpeta ${r.folderName}). No se subió otra copia.`);
+      if (r.driveFileId) {
+        if (r.video && r.video.drive !== "lista" && r.video.drive !== "subiendo" && r.folderId) { const vf = typeof args.carpeta_video_id === "string" && args.carpeta_video_id ? args.carpeta_video_id : r.folderId; const vn = typeof args.nombre_video === "string" && args.nombre_video.trim() ? args.nombre_video.trim() : ""; videoToDrive(r, vf, vn || nombre, !!vn); return text(`El audio ya estaba en Drive (${r.driveName}). Volví a subir el video a «${r.folderName}» en segundo plano.`); }
+        return text(`Ya está en Drive: ${r.driveName} (carpeta ${r.folderName}). No se subió otra copia.`);
+      }
       try {
         const f = await folderInfo(folderId);
         const up = await audioToDrive(r, folderId, nombre);
-        patchRec(id, { folderId, folderName: f.name, driveFileId: up.id, driveName: up.name });
-        return text(`Guardado en Drive: ${up.name} en la carpeta «${f.name}» (archivo id=${up.id}).`);
+        const saved = patchRec(id, { folderId, folderName: f.name, driveFileId: up.id, driveName: up.name })!;
+        if (saved.video) {
+          const vf = typeof args.carpeta_video_id === "string" && args.carpeta_video_id ? args.carpeta_video_id : folderId;
+          const vn = typeof args.nombre_video === "string" && args.nombre_video.trim() ? args.nombre_video.trim() : "";
+          if (vf !== folderId) await folderInfo(vf);
+          videoToDrive(saved, vf, vn || nombre, !!vn);
+        }
+        return text(`Guardado en Drive: ${up.name} en la carpeta «${f.name}» (archivo id=${up.id}).${saved.video ? " El video se está subiendo a la misma carpeta en segundo plano; revisa su estado con grabadora_listar." : ""}`);
       } catch (e) { return text(`No se pudo guardar en Drive: ${(e as Error).message}`, true); }
+    }
+    case "grabadora_guardar_video": {
+      const r = getRec(id); if (!r) return text("Grabación no encontrada.", true);
+      if (!r.video) return text("Esta grabación es solo audio.", true);
+      if (r.status === "grabando") return text("Todavía se está grabando.", true);
+      if (r.video.drive === "lista") return text(`El video ya está en Drive: ${(r.video.driveNames ?? []).join(", ")}.`);
+      if (r.video.drive === "subiendo") return text("El video ya se está subiendo a Drive.");
+      const folderId = String(args.carpeta_id ?? ""), nombre = String(args.nombre ?? "").trim();
+      if (!folderId || !nombre) return text("Faltan carpeta_id o nombre.", true);
+      try {
+        const f = await folderInfo(folderId);
+        if (f.mimeType !== "application/vnd.google-apps.folder") return text("El id no es una carpeta de Drive.", true);
+        videoToDrive(r, folderId, nombre, true);
+        return text(`Subiendo el video a «${f.name}» como ${nombre}.mp4 en segundo plano. Revisa con grabadora_listar.`);
+      } catch (e) { return text(`No se pudo: ${(e as Error).message}`, true); }
     }
     case "grabadora_marcar": {
       const r = getRec(id); if (!r) return text("Grabación no encontrada.", true);

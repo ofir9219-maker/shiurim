@@ -1,7 +1,7 @@
 // IndexedDB store for recorded chunks. A chunk stays on the iPad until the recording is finished on the server:
 // first it waits to be uploaded (sent: false); after upload it is kept so the iPad can play the recording back
 // while you look for a point to replace. Works with no internet.
-export type QChunk = { key: string; id: string; take: number; seq: number; blob: Blob; sent?: boolean; mime?: string; rt?: number; ro?: number };
+export type QChunk = { key: string; id: string; take: number; seq: number; blob: Blob; sent?: boolean; mime?: string; rt?: number; ro?: number; q?: string };
 const DB = "grabadora", STORE = "chunks";
 
 function open(): Promise<IDBDatabase> {

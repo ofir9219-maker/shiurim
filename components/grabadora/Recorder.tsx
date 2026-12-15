@@ -1,18 +1,27 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { chunksOf, dropRecording, keyOf, putChunk, unsentChunks } from "./idb";
+import { chunksOf, delChunk, dropRecording, keyOf, putChunk, unsentChunks } from "./idb";
 import { compose, locate, pieceAt, type Piece, type TakeRef, type TLTake } from "@/lib/grabadora/timeline";
 
 type TakeV = { n: number; chunks: number; bytes: number; discarded: boolean; ended: boolean };
-type RecV = { id: string; title?: string; createdAt: string; status: string; durationMs?: number; error?: string; takes: TakeV[]; audioUrl?: string; folderName?: string; driveName?: string; nota?: string; busy: boolean };
+type RecV = { id: string; title?: string; createdAt: string; status: string; durationMs?: number; error?: string; takes: TakeV[]; audioUrl?: string; folderName?: string; driveName?: string; nota?: string; busy: boolean; video?: { quality: string; drive?: string; bytes: number } };
 /** The recording in progress. Lives in localStorage so it survives a closed app; its audio lives in IndexedDB. */
-type Cur = { id: string; mime: string; take: number; seq: number; startedAt: string; takes: TLTake[]; peaks: number[] };
+type Cur = { id: string; mime: string; take: number; seq: number; startedAt: string; takes: TLTake[]; peaks: number[]; video?: Quality };
+type Quality = "480" | "720" | "1080";
 type Op = { id: string; title?: string };
 type Mode = "loading" | "login" | "idle" | "recording" | "paused";
 
 const SLICE_MS = 5_000;
 const PEAK_MS = 80;            // one waveform bar per 80 ms
-const PX_PER_PEAK = 5;          // ~62 px per second          // 30 px per second, like Voice Memos
+const PX_PER_PEAK = 5;          // ~62 px per second
+/** Video quality: size per hour (approx.) and the bitrate asked of the iPad. */
+const QUALITIES: Record<Quality, { label: string; w: number; h: number; bps: number; perHour: string }> = {
+  "480": { label: "Baja (480p)", w: 854, h: 480, bps: 1_000_000, perHour: "≈ 450 MB por hora" },
+  "720": { label: "Media (720p)", w: 1280, h: 720, bps: 2_500_000, perHour: "≈ 1.1 GB por hora" },
+  "1080": { label: "Alta (1080p)", w: 1920, h: 1080, bps: 5_000_000, perHour: "≈ 2.2 GB por hora" },
+};
+const PREFS_KEY = "grabadora:prefs";
+const fmtBytes = (b: number) => b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`;
 const HIDDEN_KEY = "grabadora:hidden";
 const CUR_KEY = "grabadora:current", OPS_KEY = "grabadora:ops", AUTH_KEY = "grabadora:auth", LIST_KEY = "grabadora:list";
 const STATUS: Record<string, string> = { grabando: "Sin terminar", subiendo: "Subiendo audio", transcribiendo: "Transcribiendo", lista: "Lista, esperando a Claude", error: "Error", procesada: "Procesada" };
@@ -30,8 +39,9 @@ const loadCur = (): Cur | null => {
 };
 const saveCur = (c: Cur | null) => ls.set(CUR_KEY, c ? { ...c, peaks: c.peaks.map((p) => Math.round(p * 99) / 99) } : null);
 const newId = () => { const d = new Date(); const ymd = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, "0")}${String(d.getUTCDate()).padStart(2, "0")}`; const r = new Uint8Array(4); crypto.getRandomValues(r); return `g${ymd}${[...r].map((b) => b.toString(16).padStart(2, "0")).join("")}`; };
-function pickMime(): string {
+function pickMime(video = false): string {
   if (typeof MediaRecorder === "undefined") return "";
+  if (video) { for (const m of ["video/mp4;codecs=avc1,mp4a.40.2", "video/mp4", "video/webm;codecs=vp8,opus", "video/webm"]) if (MediaRecorder.isTypeSupported(m)) return m; return ""; }
   for (const m of ["audio/mp4", "audio/mp4;codecs=mp4a.40.2", "audio/webm;codecs=opus", "audio/webm"]) if (MediaRecorder.isTypeSupported(m)) return m;
   return "";
 }
@@ -48,6 +58,9 @@ export default function Recorder() {
   const [recs, setRecs] = useState<RecV[]>([]);
   const [ask, setAsk] = useState<{ title: string; text: string; options: { label: string; danger?: boolean; run: () => unknown }[] } | null>(null);
   const [hidden, setHidden] = useState<string[]>([]);
+  const [kind, setKind] = useState<"audio" | "video">("audio"); const [quality, setQuality] = useState<Quality>("720");
+  const [isVideo, setIsVideo] = useState(false);
+  const preview = useRef<HTMLVideoElement | null>(null);
   const [msg, setMsg] = useState(""); const [warn, setWarn] = useState("");
   const [pw, setPw] = useState(""); const [title, setTitle] = useState("");
   const [pos, setPos] = useState(0); const [len, setLen] = useState(0);
@@ -108,13 +121,15 @@ export default function Recorder() {
           const c = unsent[0];
           const q = new URLSearchParams({ id: c.id, take: String(c.take), seq: String(c.seq), mime: c.mime || "audio/mp4" });
           if (c.rt) { q.set("rt", String(c.rt)); q.set("ro", String(Math.round(c.ro ?? 0))); }
+          if (c.q) q.set("q", c.q);
           let r: Response;
           try { r = await fetch(`/api/grabadora/chunk?${q}`, { method: "POST", body: c.blob }); }
           catch { setOnline(false); retry = true; break; }
           if (r.status === 401) { setMode("login"); break; }
           if (!r.ok && r.status !== 409) { retry = true; break; }
           if (r.status === 409) console.warn("pedazo rechazado", await r.text());
-          setOnline(true); await putChunk({ ...c, sent: true }); continue;
+          // Video pieces are big: once up, they leave the iPad (no listening back in video mode).
+          setOnline(true); if (c.q) await delChunk(c.key); else await putChunk({ ...c, sent: true }); continue;
         }
         const op = ops.find(() => true);
         if (op) {
@@ -170,11 +185,24 @@ export default function Recorder() {
     } catch { /* meter is optional */ }
   };
 
-  const getStream = async () => {
-    if (stream.current && stream.current.getAudioTracks().some((t) => t.readyState === "live" && !t.muted)) return stream.current;
-    const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true, channelCount: 1 } });
+  const getStream = async (q?: Quality) => {
+    const s0 = stream.current;
+    const wantVideo = !!q, hasVideo = !!s0?.getVideoTracks().length;
+    if (s0 && wantVideo === hasVideo && s0.getAudioTracks().some((t) => t.readyState === "live" && !t.muted) && (!wantVideo || s0.getVideoTracks().some((t) => t.readyState === "live"))) { showPreview(s0); return s0; }
+    s0?.getTracks().forEach((t) => t.stop());
+    const Q = q ? QUALITIES[q] : null;
+    const s = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true, channelCount: 1 },
+      ...(Q ? { video: { facingMode: "user", width: { ideal: Q.w }, height: { ideal: Q.h }, frameRate: { ideal: 30 } } } : {}),
+    });
+    showPreview(s);
     s.getAudioTracks().forEach((t) => { t.onended = () => onMicLost(); });
     stream.current = s; meter(s); return s;
+  };
+
+  const showPreview = (s: MediaStream) => {
+    const v = preview.current; if (!v) return;
+    if (s.getVideoTracks().length) { if (v.srcObject !== s) { v.srcObject = s; void v.play().catch(() => {}); } } else v.srcObject = null;
   };
 
   const onMicLost = () => {
@@ -187,8 +215,8 @@ export default function Recorder() {
   /** Start a take: appended at the end (ref null) or recorded over the timeline from the playhead (ref = that point). */
   const startTake = async (ref: TakeRef | null) => {
     void audioCtx.current?.resume().catch(() => {});
-    const c = cur.current!; const s = await getStream();
-    const r = new MediaRecorder(s, { ...(c.mime && MediaRecorder.isTypeSupported(c.mime) ? { mimeType: c.mime } : {}), audioBitsPerSecond: 96000 });
+    const c = cur.current!; const s = await getStream(c.video);
+    const r = new MediaRecorder(s, { ...(c.mime && MediaRecorder.isTypeSupported(c.mime) ? { mimeType: c.mime } : {}), audioBitsPerSecond: c.video ? 128000 : 96000, ...(c.video ? { videoBitsPerSecond: QUALITIES[c.video].bps } : {}) });
     const before = compose(c.takes).length;
     c.take += 1; c.seq = 0;
     const t: TLTake = { n: c.take, durMs: 0, ref }; c.takes.push(t); liveTake.current = t;
@@ -196,7 +224,7 @@ export default function Recorder() {
     const take = c.take; let seq = 0;
     r.ondataavailable = (ev) => {
       if (!ev.data || !ev.data.size) return;
-      const q = { key: keyOf(c.id, take, seq), id: c.id, take, seq, blob: ev.data, sent: false, mime: c.mime, ...(ref ? { rt: ref.take, ro: ref.offsetMs } : {}) }; seq += 1;
+      const q = { key: keyOf(c.id, take, seq), id: c.id, take, seq, blob: ev.data, sent: false, mime: c.mime, ...(c.video ? { q: c.video } : {}), ...(ref ? { rt: ref.take, ro: ref.offsetMs } : {}) }; seq += 1;
       c.seq = seq; saveCur(c);
       const pr = putChunk(q).then(() => pump()).finally(() => puts.current.delete(pr)); puts.current.add(pr);
     };
@@ -266,12 +294,13 @@ export default function Recorder() {
     setMsg("");
     try {
       if (typeof MediaRecorder === "undefined") throw new Error("Este navegador no puede grabar. Usa Safari actualizado.");
-      await getStream();
-      cur.current = { id: newId(), mime: pickMime() || "audio/mp4", take: 0, seq: 0, startedAt: new Date().toISOString(), takes: [], peaks: [] };
-      playhead.current = 0; saveCur(cur.current); syncClock();
-      api("start", { id: cur.current.id, mime: cur.current.mime, title }).catch(() => { /* offline: the first chunk creates it */ });
+      const vq = kind === "video" ? quality : undefined;
+      await getStream(vq);
+      cur.current = { id: newId(), mime: pickMime(!!vq) || (vq ? "video/mp4" : "audio/mp4"), take: 0, seq: 0, startedAt: new Date().toISOString(), takes: [], peaks: [], ...(vq ? { video: vq } : {}) };
+      setIsVideo(!!vq); playhead.current = 0; saveCur(cur.current); syncClock();
+      api("start", { id: cur.current.id, mime: cur.current.mime, title, quality: vq }).catch(() => { /* offline: the first chunk creates it */ });
       await startTake(null);
-    } catch (e) { setMsg((e as Error).name === "NotAllowedError" ? "Permite el micrófono para ofirsegal.app en los ajustes del iPad." : (e as Error).message); }
+    } catch (e) { setMsg((e as Error).name === "NotAllowedError" ? (kind === "video" ? "Permite la cámara y el micrófono para ofirsegal.app en los ajustes del iPad." : "Permite el micrófono para ofirsegal.app en los ajustes del iPad.") : (e as Error).message); }
   };
   const onPause = async () => { await stopTake(); setMode("paused"); unlockScreen(); };
   /** Voice Memos behaviour: at the end it continues; anywhere earlier it records over what follows. */
@@ -279,7 +308,8 @@ export default function Recorder() {
     const c = cur.current; if (!c) return;
     stopPlay(); setMsg("");
     const { pieces, length } = compose(c.takes);
-    const ref = playhead.current < length - 150 ? locate(pieces, playhead.current) : null;
+    if (c.video) playhead.current = length; // video: always continues at the end (no replacing)
+    const ref = !c.video && playhead.current < length - 150 ? locate(pieces, playhead.current) : null;
     try { await startTake(ref); } catch (e) { setMsg((e as Error).message); }
   };
 
@@ -291,7 +321,7 @@ export default function Recorder() {
     await Promise.allSettled([...puts.current]); // the last piece must be on the iPad before "finish" is queued
     if (!c.takes.some((t) => t.durMs > 0)) { setMsg("No hay nada grabado."); return; }
     ls.set(OPS_KEY, [...ls.get<Op[]>(OPS_KEY, []).filter((o) => o.id !== c.id), { id: c.id, title: title.trim() || undefined }]);
-    cur.current = null; saveCur(null); freeUrls(); setTitle(""); playhead.current = 0; syncClock();
+    cur.current = null; saveCur(null); freeUrls(); setTitle(""); playhead.current = 0; syncClock(); setIsVideo(false);
     setMode("idle");
     setMsg(navigator.onLine ? "Guardada. Se termina de subir y Claude la clasificará." : "Guardada en el iPad. Sin internet: se sube sola cuando vuelva la conexión (abre la grabadora con internet).");
     void pump();
@@ -304,7 +334,7 @@ export default function Recorder() {
     unlockScreen(); await Promise.allSettled([...puts.current]);
     ls.set(OPS_KEY, ls.get<Op[]>(OPS_KEY, []).filter((o) => o.id !== c.id));
     await dropRecording(c.id); api("delete", { id: c.id }).catch(() => {});
-    cur.current = null; saveCur(null); freeUrls(); setTitle(""); playhead.current = 0; syncClock(); setAsk(null);
+    cur.current = null; saveCur(null); freeUrls(); setTitle(""); playhead.current = 0; syncClock(); setAsk(null); setIsVideo(false);
     setMode("idle"); setMsg("Grabación descartada."); void pump(); void refresh();
   };
   const askDiscard = () => setAsk({
@@ -336,7 +366,7 @@ export default function Recorder() {
 
   const continueOrphan = async () => {
     if (!orphan) return; cur.current = orphan; setOrphan(null);
-    playhead.current = compose(orphan.takes).length; syncClock(); setMode("paused");
+    setIsVideo(!!orphan.video); playhead.current = compose(orphan.takes).length; syncClock(); setMode("paused");
   };
   const finishOrphan = async () => { if (!orphan) return; cur.current = orphan; setOrphan(null); await onFinish(); };
   const discardOrphan = async () => {
@@ -375,6 +405,8 @@ export default function Recorder() {
   // Keep the microphone between recordings (no new permission prompt); let it go when the app is in the background and idle.
   useEffect(() => {
     setHidden(ls.get<string[]>(HIDDEN_KEY, []));
+    const pf = ls.get<{ kind?: "audio" | "video"; quality?: Quality }>(PREFS_KEY, {});
+    if (pf.kind) setKind(pf.kind); if (pf.quality && QUALITIES[pf.quality]) setQuality(pf.quality);
     const away = () => {
       if (document.visibilityState === "visible" || cur.current) return;
       stream.current?.getTracks().forEach((t) => t.stop()); stream.current = null;
@@ -411,6 +443,7 @@ export default function Recorder() {
 
   // Waveform: bars scroll past a fixed line in the middle, like Voice Memos.
   const active = mode === "recording" || mode === "paused";
+  useEffect(() => { if (active && isVideo && stream.current) showPreview(stream.current); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [active, isVideo]);
   useEffect(() => {
     if (!active) return;
     let id = 0; let colors: { ink: string; dim: string } | null = null;
@@ -447,11 +480,12 @@ export default function Recorder() {
     return () => cancelAnimationFrame(id);
   }, [active]);
 
-  const onDown = (e: React.PointerEvent) => { if (mode !== "paused") return; stopPlay(); drag.current = { x: e.clientX, t: playhead.current }; (e.target as Element).setPointerCapture(e.pointerId); };
+  const onDown = (e: React.PointerEvent) => { if (mode !== "paused" || isVideo) return; stopPlay(); drag.current = { x: e.clientX, t: playhead.current }; (e.target as Element).setPointerCapture(e.pointerId); };
   const onMove = (e: React.PointerEvent) => { const d = drag.current; if (!d) return; seek(d.t - ((e.clientX - d.x) / PX_PER_PEAK) * PEAK_MS); };
   const onUp = () => { drag.current = null; syncClock(); };
 
-  const atEnd = pos >= len - 150;
+  const atEnd = isVideo || pos >= len - 150;
+  const savePrefs = (k: "audio" | "video", q: Quality) => { setKind(k); setQuality(q); ls.set(PREFS_KEY, { kind: k, quality: q }); };
   return (
     <div className="grab">
       <style>{CSS}</style>
@@ -489,19 +523,30 @@ export default function Recorder() {
           {!active && (<>
             <div className="grab-clock">00:00</div>
             <div className="grab-state">Lista para grabar</div>
+            <div className="grab-seg" role="group" aria-label="Qué grabar">
+              <button className={kind === "audio" ? "on" : ""} onClick={() => savePrefs("audio", quality)}>Audio</button>
+              <button className={kind === "video" ? "on" : ""} onClick={() => savePrefs("video", quality)}>Video</button>
+            </div>
+            {kind === "video" && (<>
+              <div className="grab-seg" role="group" aria-label="Calidad del video">
+                {(Object.keys(QUALITIES) as Quality[]).map((q) => <button key={q} className={quality === q ? "on" : ""} onClick={() => savePrefs("video", q)}>{QUALITIES[q].label}</button>)}
+              </div>
+              <p className="grab-hint">{QUALITIES[quality].perHour}. Se va subiendo mientras grabas y se guarda solo en tu Drive, no en el sitio.</p>
+            </>)}
             <input className="grab-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Título (opcional)" aria-label="Título" />
             <button className="grab-rec" onClick={onRecord} aria-label="Grabar"><span /></button>
           </>)}
 
           {active && (<>
+            <video ref={preview} className="grab-preview" muted playsInline autoPlay style={{ display: isVideo ? "block" : "none" }} />
             <div className={`grab-clock ${mode === "recording" ? "on" : ""}`}>{fmtTenths(pos)}</div>
             <div className="grab-state">{mode === "recording" ? (liveTake.current?.ref ? "Reemplazando" : "Grabando") : playing ? "Reproduciendo" : `En pausa · dura ${fmt(len)}`}</div>
             <canvas ref={canvas} className={`grab-wave ${mode === "paused" ? "scrub" : ""}`} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
               aria-label="Línea de la grabación: desliza para ir a otro punto" />
-            {mode === "paused" && <p className="grab-hint">Desliza la onda para ir a cualquier punto.</p>}
+            {mode === "paused" && !isVideo && <p className="grab-hint">Desliza la onda para ir a cualquier punto.</p>}
             {warn && <p className="grab-alert" role="alert">{warn}</p>}
 
-            {mode === "paused" && (
+            {mode === "paused" && !isVideo && (
               <div className="grab-row">
                 <button className="grab-btn" onClick={() => { stopPlay(); seek(playhead.current - 15000); }} aria-label="Atrás 15 segundos">−15 s</button>
                 <button className="grab-btn" onClick={onPlay}>{playing ? "Detener" : "▶ Escuchar"}</button>
@@ -536,6 +581,7 @@ export default function Recorder() {
                 <span className={`grab-tag s-${r.status}`}>{STATUS[r.status] ?? r.status}</span>
               </div>
               <div className="grab-muted small">{when(r.createdAt)}{r.durationMs ? ` · ${fmt(r.durationMs)}` : ""}{r.folderName ? ` · ${r.folderName}` : ""}</div>
+              {r.video && <div className="small">Video {r.video.quality}p · {fmtBytes(r.video.bytes)}{r.video.drive === "lista" ? " · guardado en Drive" : r.video.drive === "subiendo" ? " · subiendo a Drive…" : r.video.drive === "error" ? " · no se pudo guardar en Drive, Claude lo reintenta" : " · se guarda en Drive al clasificarlo"}</div>}
               {r.nota && <div className="small">{r.nota}</div>}
               {r.error && <div className="small grab-err">{r.error}</div>}
               {r.audioUrl && <audio controls preload="none" src={r.audioUrl} />}
@@ -583,6 +629,11 @@ const CSS = `
 .grab-big.pause span{width:38px;height:38px;border-radius:8px}
 .grab-biglabel{font-weight:600;color:var(--ink,#15223f)}
 .grab-row{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin:10px 0}
+.grab-seg{display:inline-flex;border:1px solid var(--line-strong,#bbb);border-radius:12px;overflow:hidden;margin:6px 4px}
+.grab-seg button{border:0;background:var(--surface,#fff);color:var(--ink,#15223f);padding:10px 14px;font-size:.95rem;cursor:pointer}
+.grab-seg button+button{border-left:1px solid var(--line-strong,#bbb)}
+.grab-seg button.on{background:var(--ink,#15223f);color:var(--on-ink,#fff)}
+.grab-preview{width:100%;max-width:560px;margin:0 auto 8px;border-radius:12px;background:#000;aspect-ratio:16/9;object-fit:cover;transform:scaleX(-1)}
 .grab-row.left{justify-content:flex-start;margin:8px 0 0}
 .grab-btn.small-btn{padding:7px 12px;font-size:.9rem}
 .grab-btn.ghost-danger{background:transparent;border-color:transparent;color:var(--danger,#8e2f2f);font-weight:600}

@@ -8,12 +8,15 @@ import { STORAGE_DIR, readJson, writeJson } from "../storage";
 import type { TakeRef } from "./timeline";
 
 export type RecStatus = "grabando" | "subiendo" | "transcribiendo" | "lista" | "error" | "procesada";
-export type Take = { n: number; startedAt: string; endedAt?: string; chunks: number; bytes: number; discarded?: boolean; ref?: TakeRef };
+export type Take = { n: number; startedAt: string; endedAt?: string; chunks: number; bytes: number; discarded?: boolean; ref?: TakeRef; sizes?: Record<string, number> };
+/** A video recording: its pieces go straight to R2 (the volume is small) and the video is kept only in Drive, never published. */
+export type VideoInfo = { quality: string; drive?: "subiendo" | "lista" | "error"; driveIds?: string[]; driveNames?: string[]; driveFolderId?: string; driveError?: string; inR2?: boolean };
 export type Rec = {
   id: string; title?: string; createdAt: string; endedAt?: string; mime: string; ext: string;
   status: RecStatus; takes: Take[]; durationMs?: number; r2Key?: string; audioUrl?: string; sizeBytes?: number;
   error?: string; attempts: number; updatedAt: string;
   // Set by Claude Duet through the connector:
+  video?: VideoInfo;
   folderId?: string; folderName?: string; driveFileId?: string; driveName?: string; nota?: string; procesadaAt?: string;
 };
 export type TSeg = { startMs: number; endMs: number; text: string };
@@ -42,15 +45,16 @@ export function listRecs(): Rec[] {
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-export function createRec(mime: string, title?: string, id?: string): Rec {
+export function createRec(mime: string, title?: string, id?: string, quality?: string): Rec {
   if (id !== undefined) { if (!validId(id)) throw new Error("id inválido"); const old = getRec(id); if (old) return old; }
   const ext = /mp4|m4a|aac/i.test(mime) ? ".m4a" : /ogg/i.test(mime) ? ".ogg" : ".webm";
   const now = new Date().toISOString();
   const r: Rec = { id: id ?? newId(), title: title?.trim().slice(0, 200) || undefined, createdAt: now, mime: mime.slice(0, 80), ext, status: "grabando", takes: [], attempts: 0, updatedAt: now };
+  if (/^video\//i.test(mime)) r.video = { quality: /^(480|720|1080)$/.test(quality ?? "") ? quality! : "720", inR2: true };
   return saveRec(r);
 }
 
-const MAX_CHUNK = 8 * 1024 * 1024;
+const MAX_CHUNK = 12 * 1024 * 1024;
 /** Store chunk <seq> of take <n>. Idempotent: re-sending the same seq overwrites it (client retries after a lost response). */
 export function addChunk(id: string, n: number, seq: number, buf: Buffer, ref?: TakeRef): Rec {
   const r = getRec(id); if (!r) throw new Error("grabación no encontrada");
@@ -68,6 +72,24 @@ export function addChunk(id: string, n: number, seq: number, buf: Buffer, ref?: 
   t.bytes += buf.length - Math.max(existed, 0);
   return saveRec(r);
 }
+/** Video: the piece is already in R2; record it in the take (idempotent per seq). */
+export function noteVideoChunk(id: string, n: number, seq: number, size: number, ref?: TakeRef): Rec {
+  const r = getRec(id); if (!r) throw new Error("grabación no encontrada");
+  let t = r.takes.find((x) => x.n === n);
+  if (!t) { t = { n, startedAt: new Date().toISOString(), chunks: 0, bytes: 0, sizes: {}, ...(ref ? { ref } : {}) }; r.takes.push(t); r.takes.sort((a, b) => a.n - b.n); }
+  t.sizes ??= {};
+  const old = t.sizes[String(seq)];
+  if (old === undefined) t.chunks += 1;
+  t.bytes += size - (old ?? 0); t.sizes[String(seq)] = size;
+  return saveRec(r);
+}
+export function checkChunk(r: Rec, n: number, seq: number, len: number) {
+  if (r.status !== "grabando") throw new Error("la grabación ya terminó");
+  if (!Number.isInteger(n) || n < 1 || n > 500 || !Number.isInteger(seq) || seq < 0 || seq > 100000) throw new Error("tramo inválido");
+  if (!len || len > MAX_CHUNK) throw new Error("pedazo vacío o demasiado grande");
+  if (r.takes.find((x) => x.n === n)?.discarded) throw new Error("ese tramo fue reemplazado");
+}
+
 export function endTake(id: string, n: number): Rec | null {
   const r = getRec(id); if (!r) return null;
   const t = r.takes.find((x) => x.n === n); if (t && !t.endedAt) t.endedAt = new Date().toISOString();

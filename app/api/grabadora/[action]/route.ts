@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { COOKIE, adminEnabled, checkPassword, isAdmin, isSecure, makeToken } from "@/lib/admin-auth";
-import { addChunk, createRec, deleteRec, discardTake, endTake, getRec, getTranscript, listRecs, patchRec, validId, type Rec } from "@/lib/grabadora/store";
+import { addChunk, checkChunk, noteVideoChunk, createRec, deleteRec, discardTake, endTake, getRec, getTranscript, listRecs, patchRec, validId, type Rec } from "@/lib/grabadora/store";
 import { isRunning, processRec } from "@/lib/grabadora/process";
 import { r2DeletePrefix } from "@/lib/ingest/r2";
+import { putVideoChunk, videoPrefix, videoUploading } from "@/lib/grabadora/video";
 import { rateLimited, clientIp } from "@/lib/zone/http";
 
 export const runtime = "nodejs";
@@ -13,7 +14,7 @@ const j = (v: unknown, status = 200) => NextResponse.json(v, { status, headers: 
 const view = (r: Rec) => ({
   id: r.id, title: r.title, createdAt: r.createdAt, endedAt: r.endedAt, status: r.status, durationMs: r.durationMs, error: r.error,
   takes: r.takes.map((t) => ({ n: t.n, chunks: t.chunks, bytes: t.bytes, discarded: !!t.discarded, ended: !!t.endedAt, ref: t.ref })),
-  audioUrl: r.audioUrl, folderName: r.folderName, driveName: r.driveName, nota: r.nota, busy: isRunning(r.id), hasTranscript: !!getTranscript(r.id),
+  audioUrl: r.audioUrl, folderName: r.folderName, driveName: r.driveName, nota: r.nota, busy: isRunning(r.id) || videoUploading(r.id), video: r.video ? { quality: r.video.quality, drive: r.video.drive, bytes: r.takes.reduce((a, t) => a + t.bytes, 0) } : undefined, hasTranscript: !!getTranscript(r.id),
 });
 const LONG_DAYS = 180; // the iPad home-screen app keeps its own cookie: stay signed in
 
@@ -39,16 +40,21 @@ export async function POST(req: Request, { params }: P) {
     const ref = Number.isInteger(rt) && rt >= 1 && Number.isFinite(ro) && ro >= 0 ? { take: rt, offsetMs: Math.round(ro) } : undefined;
     try {
       // The iPad names the recording itself, so it can record with no internet; the first chunk to arrive creates it.
-      if (!getRec(id)) createRec(u.searchParams.get("mime") || "audio/mp4", undefined, id);
+      const rec = getRec(id) ?? createRec(u.searchParams.get("mime") || "audio/mp4", undefined, id, u.searchParams.get("q") ?? undefined);
+      if (rec.video) { // video pieces go straight to R2: the volume is too small for video
+        checkChunk(rec, take, seq, buf.length);
+        await putVideoChunk(id, take, seq, buf);
+        const r = noteVideoChunk(id, take, seq, buf.length, ref); return j({ ok: true, bytes: r.takes.find((t) => t.n === take)?.bytes ?? 0 });
+      }
       const r = addChunk(id, take, seq, buf, ref); return j({ ok: true, bytes: r.takes.find((t) => t.n === take)?.bytes ?? 0 }); }
     catch (e) { return j({ error: (e as Error).message }, 409); }
   }
 
-  const body = (await req.json().catch(() => ({}))) as { id?: string; mime?: string; title?: string; take?: number };
+  const body = (await req.json().catch(() => ({}))) as { id?: string; mime?: string; title?: string; take?: number; quality?: string };
   switch (action) {
     case "start": {
       const mime = typeof body.mime === "string" && body.mime ? body.mime : "audio/mp4";
-      try { return j({ rec: view(createRec(mime, body.title, validId(body.id) ? body.id : undefined)) }); }
+      try { return j({ rec: view(createRec(mime, body.title, validId(body.id) ? body.id : undefined, body.quality)) }); }
       catch (e) { return j({ error: (e as Error).message }, 400); }
     }
     case "end-take": case "discard-take": {
@@ -75,9 +81,10 @@ export async function POST(req: Request, { params }: P) {
     case "delete": {
       if (!validId(body.id)) return j({ error: "id inválido" }, 400);
       const r = getRec(body.id); if (!r) return j({ ok: true });
-      if (isRunning(r.id) || r.status === "subiendo" || r.status === "transcribiendo") return j({ error: "Se está procesando; bórrala cuando termine." }, 409);
+      if (isRunning(r.id) || videoUploading(r.id) || r.status === "subiendo" || r.status === "transcribiendo") return j({ error: "Se está procesando; bórrala cuando termine." }, 409);
       // A processed recording's audio may already be used by the published class: keep it; only the inbox entry goes.
       if (r.r2Key && r.status !== "procesada") await r2DeletePrefix(r.r2Key).catch(() => {});
+      if (r.video?.inR2) await r2DeletePrefix(videoPrefix(r.id)).catch(() => {});
       deleteRec(r.id); return j({ ok: true });
     }
     default: return j({ error: "acción desconocida" }, 404);
