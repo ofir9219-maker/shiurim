@@ -12,7 +12,7 @@ type Mode = "loading" | "login" | "idle" | "recording" | "paused";
 
 const SLICE_MS = 5_000;
 const PEAK_MS = 100;           // one waveform bar per 100 ms
-const PX_PER_PEAK = 3;          // 30 px per second, like Voice Memos
+const PX_PER_PEAK = 5;          // 30 px per second, like Voice Memos
 const CUR_KEY = "grabadora:current", OPS_KEY = "grabadora:ops", AUTH_KEY = "grabadora:auth", LIST_KEY = "grabadora:list";
 const STATUS: Record<string, string> = { grabando: "Sin terminar", subiendo: "Subiendo audio", transcribiendo: "Transcribiendo", lista: "Lista, esperando a Claude", error: "Error", procesada: "Procesada" };
 const fmt = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return `${h ? h + ":" : ""}${String(m).padStart(2, "0")}:${String(x).padStart(2, "0")}`; };
@@ -330,7 +330,7 @@ export default function Recorder() {
     const iv = setInterval(() => {
       const t = liveTake.current; if (!t) return;
       t.durMs = Date.now() - takeStart.current; playhead.current = recBase.current + t.durMs; syncClock();
-    }, 200);
+    }, 100);
     const vis = () => {
       if (document.visibilityState !== "visible") return;
       void lockScreen(); void pump();
@@ -353,7 +353,10 @@ export default function Recorder() {
         if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
         const g = cv.getContext("2d")!; g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
         const css = getComputedStyle(cv); const ink = css.getPropertyValue("--wave").trim() || "#15223f"; const dim = css.getPropertyValue("--wave-dim").trim() || "#9aa0ad"; const red = "#c0392b";
-        const mid = w / 2, ph = playhead.current, length = compose(c.takes).length, base = h - 18, top = 6, amp = base - top;
+        // While recording, move with the real clock on every frame (not only when the timer ticks), so it scrolls smoothly.
+        const live = rec.current && rec.current.state === "recording" ? recBase.current + Date.now() - takeStart.current : null;
+        const ph = live ?? playhead.current;
+        const mid = w / 2, length = Math.max(compose(c.takes).length, live ?? 0), base = h - 18, top = 6, amp = base - top;
         // time marks every 5 s
         g.fillStyle = dim; g.font = "11px system-ui"; g.textAlign = "center";
         const first = Math.ceil((ph - (mid / PX_PER_PEAK) * PEAK_MS) / 5000) * 5000;
