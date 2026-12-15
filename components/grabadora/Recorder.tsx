@@ -152,10 +152,23 @@ export default function Recorder() {
     if (retry) setTimeout(() => { void pump(); }, 5000);
   }, [refresh]);
 
+  // Keep the screen on while recording. Wake Lock alone is not reliable on the iPad (it is dropped, or missing in
+  // a home-screen app on older iPadOS), so a tiny muted video also plays in a loop: a playing video keeps it awake.
+  const keepAwake = useRef<HTMLVideoElement | null>(null);
   const lockScreen = useCallback(async () => {
+    try {
+      let v = keepAwake.current;
+      if (!v) {
+        v = document.createElement("video");
+        v.src = "/grabadora/despierta.mp4"; v.muted = true; v.loop = true; v.playsInline = true; v.setAttribute("playsinline", ""); v.setAttribute("muted", "");
+        v.style.cssText = "position:fixed;width:1px;height:1px;opacity:0.01;pointer-events:none;bottom:0;left:0";
+        document.body.appendChild(v); keepAwake.current = v;
+      }
+      if (v.paused) await v.play().catch(() => {});
+    } catch { /* fallback only */ }
     try { if ("wakeLock" in navigator && !wake.current) { wake.current = await navigator.wakeLock.request("screen"); wake.current.addEventListener("release", () => { wake.current = null; }); } } catch { /* not supported */ }
   }, []);
-  const unlockScreen = () => { void wake.current?.release(); wake.current = null; };
+  const unlockScreen = () => { void wake.current?.release(); wake.current = null; keepAwake.current?.pause(); };
 
   // Mic level -> meter and waveform bars at the playhead.
   const meter = (s: MediaStream) => {
@@ -425,6 +438,8 @@ export default function Recorder() {
       const t = liveTake.current; if (!t) return;
       t.durMs = Date.now() - takeStart.current; playhead.current = recBase.current + t.durMs; syncClock();
     }, 100);
+    // The lock can be dropped without notice (a call, a notification, low power): ask for it again every few seconds.
+    const keep = setInterval(() => { if (document.visibilityState === "visible" && (!wake.current || keepAwake.current?.paused)) void lockScreen(); }, 5000);
     const vis = () => {
       if (document.visibilityState !== "visible") {
         // The iPad stops the microphone of a web app when the screen goes off or another app opens:
@@ -438,7 +453,7 @@ export default function Recorder() {
       if (!rec.current || rec.current.state === "inactive" || !stream.current?.getAudioTracks().some((t) => t.readyState === "live")) onMicLost();
     };
     document.addEventListener("visibilitychange", vis);
-    return () => { clearInterval(iv); document.removeEventListener("visibilitychange", vis); };
+    return () => { clearInterval(iv); clearInterval(keep); document.removeEventListener("visibilitychange", vis); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode]);
 
