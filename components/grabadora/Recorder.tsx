@@ -321,7 +321,7 @@ export default function Recorder() {
     await Promise.allSettled([...puts.current]); // the last piece must be on the iPad before "finish" is queued
     if (!c.takes.some((t) => t.durMs > 0)) { setMsg("No hay nada grabado."); return; }
     ls.set(OPS_KEY, [...ls.get<Op[]>(OPS_KEY, []).filter((o) => o.id !== c.id), { id: c.id, title: title.trim() || undefined }]);
-    cur.current = null; saveCur(null); freeUrls(); setTitle(""); playhead.current = 0; syncClock(); setIsVideo(false);
+    cur.current = null; saveCur(null); freeUrls(); setTitle(""); playhead.current = 0; syncClock(); setIsVideo(false); setKind("audio");
     setMode("idle");
     setMsg(navigator.onLine ? "Guardada. Se termina de subir y Claude la clasificará." : "Guardada en el iPad. Sin internet: se sube sola cuando vuelva la conexión (abre la grabadora con internet).");
     void pump();
@@ -334,7 +334,7 @@ export default function Recorder() {
     unlockScreen(); await Promise.allSettled([...puts.current]);
     ls.set(OPS_KEY, ls.get<Op[]>(OPS_KEY, []).filter((o) => o.id !== c.id));
     await dropRecording(c.id); api("delete", { id: c.id }).catch(() => {});
-    cur.current = null; saveCur(null); freeUrls(); setTitle(""); playhead.current = 0; syncClock(); setAsk(null); setIsVideo(false);
+    cur.current = null; saveCur(null); freeUrls(); setTitle(""); playhead.current = 0; syncClock(); setAsk(null); setIsVideo(false); setKind("audio");
     setMode("idle"); setMsg("Grabación descartada."); void pump(); void refresh();
   };
   const askDiscard = () => setAsk({
@@ -406,7 +406,7 @@ export default function Recorder() {
   useEffect(() => {
     setHidden(ls.get<string[]>(HIDDEN_KEY, []));
     const pf = ls.get<{ kind?: "audio" | "video"; quality?: Quality }>(PREFS_KEY, {});
-    if (pf.kind) setKind(pf.kind); if (pf.quality && QUALITIES[pf.quality]) setQuality(pf.quality);
+    if (pf.quality && QUALITIES[pf.quality]) setQuality(pf.quality); // always opens in audio mode
     const away = () => {
       if (document.visibilityState === "visible" || cur.current) return;
       stream.current?.getTracks().forEach((t) => t.stop()); stream.current = null;
@@ -523,11 +523,9 @@ export default function Recorder() {
           {!active && (<>
             <div className="grab-clock">00:00</div>
             <div className="grab-state">Lista para grabar</div>
-            <div className="grab-seg" role="group" aria-label="Qué grabar">
-              <button className={kind === "audio" ? "on" : ""} onClick={() => savePrefs("audio", quality)}>Audio</button>
-              <button className={kind === "video" ? "on" : ""} onClick={() => savePrefs("video", quality)}>Video</button>
-            </div>
+            {kind === "audio" && <button className="grab-btn small-btn" onClick={() => savePrefs("video", quality)}>Cambiar a video</button>}
             {kind === "video" && (<>
+              <button className="grab-btn small-btn" onClick={() => savePrefs("audio", quality)}>Volver a solo audio</button><br />
               <div className="grab-seg" role="group" aria-label="Calidad del video">
                 {(Object.keys(QUALITIES) as Quality[]).map((q) => <button key={q} className={quality === q ? "on" : ""} onClick={() => savePrefs("video", q)}>{QUALITIES[q].label}</button>)}
               </div>
