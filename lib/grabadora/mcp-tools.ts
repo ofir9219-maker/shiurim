@@ -17,6 +17,11 @@ export const GRABADORA_TOOLS = [
   },
 
   {
+    name: "grabadora_borrar_archivo",
+    description: "Borra de Drive un archivo que subió el propio sitio (audio, video o PDF de prueba, etc.). Se niega con carpetas y con archivos que no subió el sitio. Por defecto lo manda a la papelera; definitivo=true lo borra para siempre (sin papelera). Solo con el pedido explícito de Ofir para ese archivo.",
+    inputSchema: { type: "object", required: ["archivo_id", "confirmar"], properties: { archivo_id: { type: "string", description: "Id de Drive del archivo." }, definitivo: { type: "boolean", description: "true = borrar para siempre, sin pasar por la papelera." }, confirmar: { type: "boolean", description: "Debe ser true." } } },
+  },
+  {
     name: "grabadora_listar",
     description: "Bandeja de la grabadora (ofirsegal.app/grabadora): grabaciones con fecha y hora local de México, duración, título y estado (grabando, subiendo, transcribiendo, lista = transcrita y por clasificar, error, procesada). Por defecto muestra las que no están procesadas.",
     inputSchema: { type: "object", properties: { todas: { type: "boolean", description: "true = incluir también las procesadas." } } },
@@ -144,6 +149,16 @@ export async function callGrabadoraTool(name: string, args: Record<string, unkno
         const r = await unpublishClass(audioId, (m) => console.log(`grabadora: ${m}`));
         return text(`Quitada del sitio: ${r.title}. ${r.trashed} archivo(s) a la papelera de Drive${r.r2 ? "; audio público borrado" : ""}; buscador reconstruido.`);
       } catch (e) { return text(`No se pudo quitar: ${(e as Error).message}`, true); }
+    }
+    case "grabadora_borrar_archivo": {
+      const fid = typeof args.archivo_id === "string" ? args.archivo_id.trim() : "";
+      if (!fid || args.confirmar !== true) return text("Falta archivo_id o confirmar=true.", true);
+      try {
+        const { borrarArchivoDelSitio } = await import("./borrar");
+        const r = await borrarArchivoDelSitio(fid, args.definitivo === true);
+        console.log(`grabadora: archivo de Drive ${r.definitivo ? "borrado para siempre" : "a la papelera"}: ${r.name}`);
+        return text(r.definitivo ? `Borrado para siempre: ${r.name}.` : `A la papelera: ${r.name} (se puede recuperar 30 días).`);
+      } catch (e) { return text(`No se pudo borrar: ${(e as Error).message}`, true); }
     }
     default: return null;
   }
