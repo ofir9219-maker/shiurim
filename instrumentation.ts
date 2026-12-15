@@ -6,5 +6,7 @@ export async function register() {
     startBackgroundUpload();
     const { startIngest } = await import("./lib/ingest/scheduler");
     startIngest();
+    const { resumeAll } = await import("./lib/grabadora/process");
+    setTimeout(() => { try { resumeAll(); } catch { /* grabadora: retried from the page */ } }, 15_000);
   }
 }

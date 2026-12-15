@@ -1,0 +1,87 @@
+import { NextResponse } from "next/server";
+import { COOKIE, adminEnabled, checkPassword, isAdmin, isSecure, makeToken } from "@/lib/admin-auth";
+import { addChunk, createRec, deleteRec, discardTake, endTake, getRec, getTranscript, listRecs, patchRec, validId, type Rec } from "@/lib/grabadora/store";
+import { isRunning, processRec } from "@/lib/grabadora/process";
+import { rateLimited, clientIp } from "@/lib/zone/http";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+type P = { params: Promise<{ action: string }> };
+const j = (v: unknown, status = 200) => NextResponse.json(v, { status, headers: { "cache-control": "no-store" } });
+const view = (r: Rec) => ({
+  id: r.id, title: r.title, createdAt: r.createdAt, endedAt: r.endedAt, status: r.status, durationMs: r.durationMs, error: r.error,
+  takes: r.takes.map((t) => ({ n: t.n, chunks: t.chunks, bytes: t.bytes, discarded: !!t.discarded, ended: !!t.endedAt })),
+  audioUrl: r.audioUrl, folderName: r.folderName, driveName: r.driveName, nota: r.nota, busy: isRunning(r.id), hasTranscript: !!getTranscript(r.id),
+});
+const LONG_DAYS = 180; // the iPad home-screen app keeps its own cookie: stay signed in
+
+export async function POST(req: Request, { params }: P) {
+  const { action } = await params;
+  if (action === "login") {
+    if (!adminEnabled()) return j({ error: "ADMIN_PASSWORD no configurada" }, 503);
+    if (rateLimited(`gbad:${clientIp(req)}`, 10, 600_000)) return j({ error: "Demasiados intentos, espera unos minutos" }, 429);
+    const { password } = (await req.json().catch(() => ({}))) as { password?: string };
+    if (!password || !checkPassword(password)) return j({ error: "Contraseña incorrecta" }, 401);
+    const res = j({ ok: true });
+    res.cookies.set(COOKIE, makeToken(LONG_DAYS), { httpOnly: true, sameSite: "lax", secure: isSecure(req), path: "/", maxAge: LONG_DAYS * 86400 });
+    return res;
+  }
+  if (!(await isAdmin())) return j({ error: "no autorizado" }, 401);
+  const u = new URL(req.url);
+
+  if (action === "chunk") {
+    const id = u.searchParams.get("id"), take = Number(u.searchParams.get("take")), seq = Number(u.searchParams.get("seq"));
+    if (!validId(id)) return j({ error: "id inválido" }, 400);
+    const buf = Buffer.from(await req.arrayBuffer());
+    try { const r = addChunk(id, take, seq, buf); return j({ ok: true, bytes: r.takes.find((t) => t.n === take)?.bytes ?? 0 }); }
+    catch (e) { return j({ error: (e as Error).message }, 409); }
+  }
+
+  const body = (await req.json().catch(() => ({}))) as { id?: string; mime?: string; title?: string; take?: number };
+  switch (action) {
+    case "start": {
+      const mime = typeof body.mime === "string" && body.mime ? body.mime : "audio/mp4";
+      return j({ rec: view(createRec(mime, body.title)) });
+    }
+    case "end-take": case "discard-take": {
+      if (!validId(body.id) || typeof body.take !== "number") return j({ error: "datos inválidos" }, 400);
+      const r = action === "end-take" ? endTake(body.id, body.take) : discardTake(body.id, body.take);
+      return r ? j({ rec: view(r) }) : j({ error: "no encontrada" }, 404);
+    }
+    case "title": {
+      if (!validId(body.id)) return j({ error: "id inválido" }, 400);
+      const r = patchRec(body.id, { title: (body.title ?? "").trim().slice(0, 200) || undefined });
+      return r ? j({ rec: view(r) }) : j({ error: "no encontrada" }, 404);
+    }
+    case "finish": case "retry": {
+      if (!validId(body.id)) return j({ error: "id inválido" }, 400);
+      const r = getRec(body.id); if (!r) return j({ error: "no encontrada" }, 404);
+      if (action === "finish" && r.status !== "grabando") return j({ rec: view(r) });
+      if (action === "retry" && !["error", "subiendo", "transcribiendo"].includes(r.status)) return j({ error: "no hay nada que reintentar" }, 409);
+      const live = r.takes.filter((t) => !t.discarded && t.chunks > 0);
+      if (!live.length && !r.r2Key) return j({ error: "la grabación no tiene audio" }, 409);
+      const p = patchRec(r.id, { endedAt: r.endedAt ?? new Date().toISOString(), status: "subiendo", takes: r.takes.map((t) => ({ ...t, endedAt: t.endedAt ?? new Date().toISOString() })) })!;
+      void processRec(r.id);
+      return j({ rec: view(p) });
+    }
+    case "delete": {
+      if (!validId(body.id)) return j({ error: "id inválido" }, 400);
+      const r = getRec(body.id); if (!r) return j({ ok: true });
+      if (r.status !== "grabando" && r.status !== "error") return j({ error: "solo se puede borrar una grabación sin terminar o con error" }, 409);
+      deleteRec(r.id); return j({ ok: true });
+    }
+    default: return j({ error: "acción desconocida" }, 404);
+  }
+}
+
+export async function GET(req: Request, { params }: P) {
+  const { action } = await params;
+  if (!(await isAdmin())) return j({ error: "no autorizado" }, 401);
+  if (action === "list") return j({ recs: listRecs().slice(0, 100).map(view) });
+  if (action === "get") {
+    const id = new URL(req.url).searchParams.get("id"); const r = id ? getRec(id) : null;
+    return r ? j({ rec: view(r), transcript: getTranscript(r.id) }) : j({ error: "no encontrada" }, 404);
+  }
+  return j({ error: "acción desconocida" }, 404);
+}

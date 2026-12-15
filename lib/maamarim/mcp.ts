@@ -5,6 +5,7 @@ import { searchMaamarim, syncIndex, quickSearch } from "./search";
 import { categoryTree, getMaamar, listCards, upsertMaamar, type UploadInput } from "./store";
 import { publicBase, uploadUrl } from "./token";
 import type { CategoryNode } from "./types";
+import { GRABADORA_TOOLS, callGrabadoraTool } from "../grabadora/mcp-tools";
 
 type Rpc = { jsonrpc: "2.0"; id?: string | number | null; method: string; params?: Record<string, unknown> };
 const SUPPORTED = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -108,7 +109,7 @@ export async function callTool(name: string, args: Record<string, unknown>, toke
       if (!ps.length) return text("No se encontraron pasajes relevantes en la biblioteca.");
       return text(ps.map((p, i) => `[${i + 1}] «${p.title}» (${p.callNumber}) — ${p.sectionTitle}\n${link(p.maamarId, p.sectionId)}\n${p.text}`).join("\n\n---\n\n"));
     }
-    default: return null;
+    default: return name.startsWith("grabadora_") ? callGrabadoraTool(name, args) : null;
   }
 }
 
@@ -130,7 +131,7 @@ export async function handleRpc(msg: Rpc, token: string): Promise<Record<string,
       });
     }
     case "ping": return ok({});
-    case "tools/list": return ok({ tools: TOOLS });
+    case "tools/list": return ok({ tools: [...TOOLS, ...GRABADORA_TOOLS] });
     case "tools/call": {
       const name = String(msg.params?.name ?? "");
       const args = (msg.params?.arguments && typeof msg.params.arguments === "object" ? msg.params.arguments : {}) as Record<string, unknown>;

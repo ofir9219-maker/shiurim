@@ -1,0 +1,103 @@
+// Grabadora tools on the site's MCP connector: Claude Duet reads the inbox, decides the folder and files the audio.
+import { listChildren, isFolder, FOLDER_ID } from "../ingest/drive";
+import { getCenter, listCollections } from "../center/collections";
+import { getRec, getTranscript, listRecs, patchRec, fmtMs, type Rec } from "./store";
+import { audioToDrive, folderInfo } from "./drive";
+import { processRec } from "./process";
+
+const TZ = process.env.GRABADORA_TZ || "America/Mexico_City";
+const local = (iso?: string) => iso ? new Date(iso).toLocaleString("es-MX", { timeZone: TZ, weekday: "long", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
+
+export const GRABADORA_TOOLS = [
+  {
+    name: "grabadora_listar",
+    description: "Bandeja de la grabadora (ofirsegal.app/grabadora): grabaciones con fecha y hora local de México, duración, título y estado (grabando, subiendo, transcribiendo, lista = transcrita y por clasificar, error, procesada). Por defecto muestra las que no están procesadas.",
+    inputSchema: { type: "object", properties: { todas: { type: "boolean", description: "true = incluir también las procesadas." } } },
+  },
+  {
+    name: "grabadora_obtener",
+    description: "Una grabación: datos, enlace al audio y la transcripción de AssemblyAI con marcas de tiempo [m:ss]. Si es larga, pide más con 'desde' (número de segmento).",
+    inputSchema: { type: "object", required: ["id"], properties: { id: { type: "string" }, desde: { type: "number", description: "Primer segmento (0 por defecto)." }, max_caracteres: { type: "number", description: "Por defecto 60000." } } },
+  },
+  {
+    name: "grabadora_carpetas",
+    description: "Carpetas de Drive donde puede ir una clase. Sin carpeta_id: las series que el sitio ya conoce y las carpetas de la carpeta raíz. Con carpeta_id: sus subcarpetas.",
+    inputSchema: { type: "object", properties: { carpeta_id: { type: "string" } } },
+  },
+  {
+    name: "grabadora_guardar_en_drive",
+    description: "Copia el audio final de una grabación ya transcrita a una carpeta de Drive con el nombre dado (.m4a). Guarda en la grabación la carpeta elegida.",
+    inputSchema: { type: "object", required: ["id", "carpeta_id", "nombre"], properties: { id: { type: "string" }, carpeta_id: { type: "string" }, nombre: { type: "string", description: "Nombre del archivo, sin extensión." } } },
+  },
+  {
+    name: "grabadora_marcar",
+    description: "Cambia el estado de una grabación: 'procesada' cuando ya está clasificada y lista, 'lista' para devolverla a la bandeja. 'reintentar' vuelve a procesar una con error. Puede guardar una nota (por ejemplo, la duda que se le preguntó a Ofir).",
+    inputSchema: { type: "object", required: ["id", "estado"], properties: { id: { type: "string" }, estado: { type: "string", enum: ["procesada", "lista", "reintentar"] }, nota: { type: "string" }, titulo: { type: "string" } } },
+  },
+];
+
+const text = (t: string, isError = false) => ({ content: [{ type: "text", text: t }], ...(isError ? { isError: true } : {}) });
+const line = (r: Rec) => [
+  `${r.id}  [${r.status}]`, `inicio: ${local(r.createdAt)}`, r.endedAt ? `fin: ${local(r.endedAt)}` : null,
+  r.durationMs ? `duración: ${fmtMs(r.durationMs)}` : null, r.title ? `título: ${r.title}` : null,
+  r.folderName ? `carpeta: ${r.folderName}` : null, r.driveName ? `archivo: ${r.driveName}` : null, r.nota ? `nota: ${r.nota}` : null, r.error ? `error: ${r.error}` : null,
+].filter(Boolean).join(" · ");
+
+export async function callGrabadoraTool(name: string, args: Record<string, unknown>) {
+  const id = typeof args.id === "string" ? args.id : "";
+  switch (name) {
+    case "grabadora_listar": {
+      const all = listRecs().filter((r) => args.todas === true || r.status !== "procesada");
+      return text(all.length ? all.map(line).join("\n") : "La bandeja está vacía.");
+    }
+    case "grabadora_obtener": {
+      const r = getRec(id); if (!r) return text("Grabación no encontrada.", true);
+      const t = getTranscript(id);
+      const head = [line(r), r.audioUrl ? `audio: ${r.audioUrl}` : "audio: aún no está listo"].join("\n");
+      if (!t) return text(`${head}\n\nTodavía no hay transcripción.`);
+      const from = Math.max(0, Math.floor(Number(args.desde) || 0)), max = Math.min(200000, Math.max(2000, Number(args.max_caracteres) || 60000));
+      let out = "", i = from;
+      for (; i < t.segments.length; i++) { const s = t.segments[i]; const l = `[${fmtMs(s.startMs)}] ${s.text}\n`; if (out.length + l.length > max) break; out += l; }
+      const more = i < t.segments.length ? `\n(Faltan segmentos: pide desde=${i}. Total ${t.segments.length}.)` : `\n(Fin. ${t.segments.length} segmentos.)`;
+      return text(`${head}\nmodelo: ${t.model}, idioma: ${t.language}\n\n${out}${more}`);
+    }
+    case "grabadora_carpetas": {
+      const pid = typeof args.carpeta_id === "string" && args.carpeta_id ? args.carpeta_id : "";
+      if (pid) {
+        const kids = (await listChildren(pid)).filter(isFolder);
+        return text(kids.length ? kids.map((f) => `${f.name}  id=${f.id}`).join("\n") : "Esa carpeta no tiene subcarpetas.");
+      }
+      const series = listCollections().map((c) => `serie: ${c.name}  id=${c.folderId}${c.published ? " (publicada)" : ""}`);
+      const root = getCenter().rootFolderId || null;
+      let rootKids: string[] = [];
+      if (root) rootKids = (await listChildren(root)).filter(isFolder).map((f) => `raíz/${f.name}  id=${f.id}`);
+      return text([...series, ...(root ? [`carpeta raíz: ${getCenter().rootName ?? ""} id=${root}`] : [`carpeta principal: id=${FOLDER_ID()}`]), ...rootKids].join("\n") || "No hay carpetas configuradas.");
+    }
+    case "grabadora_guardar_en_drive": {
+      const r = getRec(id); if (!r) return text("Grabación no encontrada.", true);
+      const folderId = String(args.carpeta_id ?? ""), nombre = String(args.nombre ?? "").trim();
+      if (!folderId || !nombre) return text("Faltan carpeta_id o nombre.", true);
+      if (r.driveFileId) return text(`Ya está en Drive: ${r.driveName} (carpeta ${r.folderName}). No se subió otra copia.`);
+      try {
+        const f = await folderInfo(folderId);
+        const up = await audioToDrive(r, folderId, nombre);
+        patchRec(id, { folderId, folderName: f.name, driveFileId: up.id, driveName: up.name });
+        return text(`Guardado en Drive: ${up.name} en la carpeta «${f.name}» (archivo id=${up.id}).`);
+      } catch (e) { return text(`No se pudo guardar en Drive: ${(e as Error).message}`, true); }
+    }
+    case "grabadora_marcar": {
+      const r = getRec(id); if (!r) return text("Grabación no encontrada.", true);
+      const nota = typeof args.nota === "string" ? args.nota.slice(0, 1000) : undefined;
+      const titulo = typeof args.titulo === "string" && args.titulo.trim() ? args.titulo.trim().slice(0, 200) : undefined;
+      if (args.estado === "reintentar") {
+        if (r.status !== "error") return text(`Solo se reintenta una grabación con error (esta está en ${r.status}).`, true);
+        patchRec(id, { status: "subiendo", error: undefined, ...(nota ? { nota } : {}) }); void processRec(id);
+        return text("Reintentando.");
+      }
+      if (args.estado === "procesada" && r.status !== "lista" && r.status !== "procesada") return text(`Todavía no está transcrita (estado ${r.status}).`, true);
+      const p = patchRec(id, { status: args.estado === "procesada" ? "procesada" : "lista", procesadaAt: args.estado === "procesada" ? new Date().toISOString() : undefined, ...(nota !== undefined ? { nota } : {}), ...(titulo ? { title: titulo } : {}) })!;
+      return text(`Hecho: ${line(p)}`);
+    }
+    default: return null;
+  }
+}
