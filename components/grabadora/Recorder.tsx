@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { chunksOf, delChunk, dropRecording, keyOf, putChunk, unsentChunks } from "./idb";
+import { chunksOf, dropRecording, keyOf, putChunk, unsentChunks } from "./idb";
 import { compose, locate, pieceAt, type Piece, type TakeRef, type TLTake } from "@/lib/grabadora/timeline";
 
 type TakeV = { n: number; chunks: number; bytes: number; discarded: boolean; ended: boolean };
@@ -84,7 +84,7 @@ export default function Recorder() {
   const raf = useRef(0);
   const stopped = useRef<Promise<void> | null>(null);
   const canvas = useRef<HTMLCanvasElement | null>(null);
-  const player = useRef<HTMLAudioElement | null>(null);
+  const player = useRef<HTMLAudioElement | null>(null); const review = useRef<HTMLVideoElement | null>(null);
   const urls = useRef(new Map<string, string>());
   const playRaf = useRef(0);
   const drag = useRef<{ x: number; t: number } | null>(null);
@@ -128,8 +128,8 @@ export default function Recorder() {
           if (r.status === 401) { setMode("login"); break; }
           if (!r.ok && r.status !== 409) { retry = true; break; }
           if (r.status === 409) console.warn("pedazo rechazado", await r.text());
-          // Video pieces are big: once up, they leave the iPad (no listening back in video mode).
-          setOnline(true); if (c.q) await delChunk(c.key); else await putChunk({ ...c, sent: true }); continue;
+          // Kept on the iPad (video too) so the recording on screen can be played back; dropped when it is finished or discarded.
+          setOnline(true); await putChunk({ ...c, sent: true }); continue;
         }
         const op = ops.find(() => true);
         if (op) {
@@ -256,11 +256,12 @@ export default function Recorder() {
     urls.current.set(k, u); return u;
   };
   const freeUrls = () => { for (const u of urls.current.values()) URL.revokeObjectURL(u); urls.current.clear(); };
-  const stopPlay = () => { cancelAnimationFrame(playRaf.current); player.current?.pause(); setPlaying(false); };
+  const stopPlay = () => { cancelAnimationFrame(playRaf.current); player.current?.pause(); review.current?.pause(); setPlaying(false); };
   const playPiece = async (p: Piece) => {
     const u = await takeUrl(p.take);
     if (!u) { stopPlay(); setMsg("Esa parte ya no está en este iPad, no la puedo reproducir."); return; }
-    const a = (player.current ??= new Audio());
+    const a: HTMLMediaElement | null = cur.current?.video ? review.current : (player.current ??= new Audio());
+    if (!a) { stopPlay(); return; }
     if (a.src !== u) {
       a.src = u;
       await new Promise<void>((res) => { const done = () => { a.removeEventListener("loadedmetadata", done); res(); }; a.addEventListener("loadedmetadata", done); a.load(); setTimeout(done, 3000); });
@@ -493,7 +494,21 @@ export default function Recorder() {
     return () => cancelAnimationFrame(id);
   }, [active]);
 
-  const onDown = (e: React.PointerEvent) => { if (mode !== "paused" || isVideo) return; stopPlay(); drag.current = { x: e.clientX, t: playhead.current }; (e.target as Element).setPointerCapture(e.pointerId); };
+  // Video paused: show the recorded frame at the playhead (from the pieces kept on the iPad).
+  useEffect(() => {
+    if (mode !== "paused" || !isVideo || playing) return;
+    const t = setTimeout(async () => {
+      const c = cur.current, v = review.current; if (!c || !v) return;
+      const p = pieceAt(compose(c.takes).pieces, Math.min(playhead.current, compose(c.takes).length - 50)); if (!p) return;
+      const u = await takeUrl(p.take); if (!u) return;
+      if (v.src !== u) { v.src = u; await new Promise<void>((res) => { const done = () => { v.removeEventListener("loadedmetadata", done); res(); }; v.addEventListener("loadedmetadata", done); v.load(); setTimeout(done, 3000); }); }
+      try { v.currentTime = (p.src0 + Math.max(0, playhead.current - p.t0)) / 1000; } catch { /* not seekable yet */ }
+    }, 60);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, isVideo, pos, playing]);
+
+  const onDown = (e: React.PointerEvent) => { if (mode !== "paused") return; stopPlay(); drag.current = { x: e.clientX, t: playhead.current }; (e.target as Element).setPointerCapture(e.pointerId); };
   const onMove = (e: React.PointerEvent) => { const d = drag.current; if (!d) return; seek(d.t - ((e.clientX - d.x) / PX_PER_PEAK) * PEAK_MS); };
   const onUp = () => { drag.current = null; syncClock(); };
 
@@ -535,13 +550,16 @@ export default function Recorder() {
         <section className="grab-main">
           {((active && isVideo) || camIdle) && (
             <div className={`grab-cam ${full ? "full" : ""}`}>
-              <video ref={(v) => { preview.current = v; if (v && stream.current) showPreview(stream.current); }} className="grab-preview" muted playsInline autoPlay />
+              <video ref={(v) => { preview.current = v; if (v && stream.current) showPreview(stream.current); }} className="grab-preview" muted playsInline autoPlay style={{ display: mode === "paused" ? "none" : undefined }} />
+              {mode === "paused" && <video ref={review} className="grab-preview review" playsInline preload="auto" />}
               {!full && <button className="grab-btn small-btn" onClick={() => setFull(true)}>Pantalla completa</button>}
               {full && (
                 <div className="grab-fsbar">
                   <span className={`grab-fsclock ${mode === "recording" ? "on" : ""}`}>{active ? fmtTenths(pos) : "00:00"}</span>
                   {!active && <button className="grab-rec mini" onClick={onRecord} aria-label="Grabar"><span /></button>}
                   {mode === "recording" && <button className="grab-big pause mini" onClick={onPause} aria-label="Pausar"><span /></button>}
+                  {mode === "paused" && <button className="grab-btn" onClick={() => { stopPlay(); seek(playhead.current - 15000); }}>−15 s</button>}
+                  {mode === "paused" && <button className="grab-btn" onClick={onPlay}>{playing ? "Detener" : "▶ Ver"}</button>}
                   {mode === "paused" && <button className="grab-big mini" onClick={onContinue} aria-label="Reanudar"><span /></button>}
                   {mode === "paused" && <button className="grab-btn primary" onClick={onFinish}>Terminar</button>}
                   <button className="grab-btn" onClick={() => setFull(false)}>Salir</button>
@@ -569,13 +587,13 @@ export default function Recorder() {
             <div className="grab-state">{mode === "recording" ? (liveTake.current?.ref ? "Reemplazando" : "Grabando") : playing ? "Reproduciendo" : `En pausa · dura ${fmt(len)}`}</div>
             <canvas ref={canvas} className={`grab-wave ${mode === "paused" ? "scrub" : ""}`} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
               aria-label="Línea de la grabación: desliza para ir a otro punto" />
-            {mode === "paused" && !isVideo && <p className="grab-hint">Desliza la onda para ir a cualquier punto.</p>}
+            {mode === "paused" && <p className="grab-hint">{isVideo ? "Desliza la línea para ver lo grabado. Reanudar sigue grabando al final." : "Desliza la onda para ir a cualquier punto."}</p>}
             {warn && <p className="grab-alert" role="alert">{warn}</p>}
 
-            {mode === "paused" && !isVideo && (
+            {mode === "paused" && (
               <div className="grab-row">
                 <button className="grab-btn" onClick={() => { stopPlay(); seek(playhead.current - 15000); }} aria-label="Atrás 15 segundos">−15 s</button>
-                <button className="grab-btn" onClick={onPlay}>{playing ? "Detener" : "▶ Escuchar"}</button>
+                <button className="grab-btn" onClick={onPlay}>{playing ? "Detener" : isVideo ? "▶ Ver" : "▶ Escuchar"}</button>
                 <button className="grab-btn" onClick={() => { stopPlay(); seek(playhead.current + 15000); }} aria-label="Adelante 15 segundos">+15 s</button>
               </div>
             )}
@@ -661,6 +679,7 @@ const CSS = `
 .grab-seg button.on{background:var(--ink,#15223f);color:var(--on-ink,#fff)}
 .grab-preview{width:100%;max-width:560px;margin:0 auto 8px;border-radius:12px;background:#000;aspect-ratio:16/9;object-fit:cover;transform:scaleX(-1);display:block}
 .grab-cam{text-align:center;margin-bottom:8px}
+.grab-preview.review{transform:none}
 .grab-cam.full{position:fixed;inset:0;z-index:50;background:#000;margin:0;display:flex;flex-direction:column}
 .grab-cam.full .grab-preview{flex:1;max-width:none;width:100%;height:100%;border-radius:0;aspect-ratio:auto;object-fit:contain;margin:0}
 .grab-fsbar{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;gap:16px;padding:16px 16px calc(16px + env(safe-area-inset-bottom));background:linear-gradient(transparent,rgba(0,0,0,.65))}
