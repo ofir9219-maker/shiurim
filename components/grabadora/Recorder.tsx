@@ -167,7 +167,7 @@ export default function Recorder() {
   };
 
   const getStream = async () => {
-    if (stream.current && stream.current.getAudioTracks().some((t) => t.readyState === "live")) return stream.current;
+    if (stream.current && stream.current.getAudioTracks().some((t) => t.readyState === "live" && !t.muted)) return stream.current;
     const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true } });
     s.getAudioTracks().forEach((t) => { t.onended = () => onMicLost(); });
     stream.current = s; meter(s); return s;
@@ -176,7 +176,7 @@ export default function Recorder() {
   const onMicLost = () => {
     void stopTake().catch(() => {});
     stream.current = null;
-    setWarn("El micrófono se detuvo. Lo grabado ya está guardado; toca el botón rojo para seguir.");
+    setWarn("El micrófono se detuvo. Lo grabado está guardado; toca Reanudar para seguir.");
     setMode((m) => (m === "recording" ? "paused" : m));
   };
 
@@ -202,13 +202,13 @@ export default function Recorder() {
     r.start(SLICE_MS); saveCur(c); setMode("recording"); setWarn(""); void lockScreen();
   };
 
-  const stopTake = async () => {
-    const r = rec.current;
+  const stopTake = async (endAt?: number) => {
+    const r = rec.current; const end = endAt ?? Date.now();
     if (r && r.state !== "inactive") { r.stop(); await stopped.current; }
     rec.current = null;
     const c = cur.current, t = liveTake.current; liveTake.current = null;
     if (!c || !t || !r) return;
-    t.durMs = Date.now() - takeStart.current;
+    t.durMs = end - takeStart.current;
     playhead.current = recBase.current + t.durMs;
     saveCur(c); syncClock();
     api("end-take", { id: c.id, take: t.n }).catch(() => {});
@@ -389,7 +389,14 @@ export default function Recorder() {
       t.durMs = Date.now() - takeStart.current; playhead.current = recBase.current + t.durMs; syncClock();
     }, 100);
     const vis = () => {
-      if (document.visibilityState !== "visible") return;
+      if (document.visibilityState !== "visible") {
+        // The iPad stops the microphone of a web app when the screen goes off or another app opens:
+        // close the take right now so what was said is saved and the timeline doesn't count the time away.
+        const at = Date.now();
+        void stopTake(at).catch(() => {});
+        setWarn("La grabación se pausó al apagar la pantalla o salir de la app. Lo grabado está guardado; toca Reanudar para seguir.");
+        setMode("paused"); return;
+      }
       void lockScreen(); void pump();
       if (!rec.current || rec.current.state === "inactive" || !stream.current?.getAudioTracks().some((t) => t.readyState === "live")) onMicLost();
     };
