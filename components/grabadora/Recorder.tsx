@@ -11,8 +11,9 @@ type Op = { id: string; title?: string };
 type Mode = "loading" | "login" | "idle" | "recording" | "paused";
 
 const SLICE_MS = 5_000;
-const PEAK_MS = 100;           // one waveform bar per 100 ms
-const PX_PER_PEAK = 5;          // 30 px per second, like Voice Memos
+const PEAK_MS = 80;            // one waveform bar per 80 ms
+const PX_PER_PEAK = 5;          // ~62 px per second          // 30 px per second, like Voice Memos
+const HIDDEN_KEY = "grabadora:hidden";
 const CUR_KEY = "grabadora:current", OPS_KEY = "grabadora:ops", AUTH_KEY = "grabadora:auth", LIST_KEY = "grabadora:list";
 const STATUS: Record<string, string> = { grabando: "Sin terminar", subiendo: "Subiendo audio", transcribiendo: "Transcribiendo", lista: "Lista, esperando a Claude", error: "Error", procesada: "Procesada" };
 const fmt = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return `${h ? h + ":" : ""}${String(m).padStart(2, "0")}:${String(x).padStart(2, "0")}`; };
@@ -45,6 +46,8 @@ const pieceEnd = (p: Piece) => p.t0 + (p.src1 - p.src0);
 export default function Recorder() {
   const [mode, setMode] = useState<Mode>("loading");
   const [recs, setRecs] = useState<RecV[]>([]);
+  const [ask, setAsk] = useState<{ title: string; text: string; options: { label: string; danger?: boolean; run: () => unknown }[] } | null>(null);
+  const [hidden, setHidden] = useState<string[]>([]);
   const [msg, setMsg] = useState(""); const [warn, setWarn] = useState("");
   const [pw, setPw] = useState(""); const [title, setTitle] = useState("");
   const [pos, setPos] = useState(0); const [len, setLen] = useState(0);
@@ -142,11 +145,15 @@ export default function Recorder() {
   const meter = (s: MediaStream) => {
     try {
       audioCtx.current?.close().catch(() => {});
-      const ctx = new AudioContext(); audioCtx.current = ctx;
-      const an = ctx.createAnalyser(); an.fftSize = 512; ctx.createMediaStreamSource(s).connect(an);
-      const buf = new Uint8Array(an.fftSize);
+      const ctx = new AudioContext(); audioCtx.current = ctx; void ctx.resume().catch(() => {});
+      const an = ctx.createAnalyser(); an.fftSize = 1024; ctx.createMediaStreamSource(s).connect(an);
+      const buf = new Float32Array(an.fftSize);
       const tick = () => {
-        an.getByteTimeDomainData(buf); let p = 0; for (const v of buf) p = Math.max(p, Math.abs(v - 128)); level.current = Math.min(1, (p / 128) * 1.6);
+        // Speech level as RMS, on a log scale like Voice Memos (about -50 dB = silent bar, -10 dB = full bar).
+        an.getFloatTimeDomainData(buf); let sum = 0; for (const v of buf) sum += v * v;
+        const db = 20 * Math.log10(Math.sqrt(sum / buf.length) + 1e-9);
+        const target = Math.max(0, Math.min(1, (db + 50) / 40));
+        level.current = target > level.current ? target : level.current * 0.85 + target * 0.15;
         const c = cur.current;
         if (c && rec.current && rec.current.state === "recording") {
           const i = Math.floor((recBase.current + Date.now() - takeStart.current) / PEAK_MS);
@@ -175,6 +182,7 @@ export default function Recorder() {
 
   /** Start a take: appended at the end (ref null) or recorded over the timeline from the playhead (ref = that point). */
   const startTake = async (ref: TakeRef | null) => {
+    void audioCtx.current?.resume().catch(() => {});
     const c = cur.current!; const s = await getStream();
     const r = new MediaRecorder(s, { ...(c.mime && MediaRecorder.isTypeSupported(c.mime) ? { mimeType: c.mime } : {}), audioBitsPerSecond: 96000 });
     const before = compose(c.takes).length;
@@ -279,11 +287,47 @@ export default function Recorder() {
     await Promise.allSettled([...puts.current]); // the last piece must be on the iPad before "finish" is queued
     if (!c.takes.some((t) => t.durMs > 0)) { setMsg("No hay nada grabado."); return; }
     ls.set(OPS_KEY, [...ls.get<Op[]>(OPS_KEY, []).filter((o) => o.id !== c.id), { id: c.id, title: title.trim() || undefined }]);
-    stream.current?.getTracks().forEach((t) => t.stop()); stream.current = null; cancelAnimationFrame(raf.current);
     cur.current = null; saveCur(null); freeUrls(); setTitle(""); playhead.current = 0; syncClock();
     setMode("idle");
     setMsg(navigator.onLine ? "Guardada. Se termina de subir y Claude la clasificará." : "Guardada en el iPad. Sin internet: se sube sola cuando vuelva la conexión (abre la grabadora con internet).");
     void pump();
+  };
+
+  /** Throw away the recording on screen: its pieces on the iPad, the queued upload and what reached the server. */
+  const discardCurrent = async () => {
+    const c = cur.current; if (!c) return;
+    stopPlay(); if (rec.current) await stopTake().catch(() => {});
+    unlockScreen(); await Promise.allSettled([...puts.current]);
+    ls.set(OPS_KEY, ls.get<Op[]>(OPS_KEY, []).filter((o) => o.id !== c.id));
+    await dropRecording(c.id); api("delete", { id: c.id }).catch(() => {});
+    cur.current = null; saveCur(null); freeUrls(); setTitle(""); playhead.current = 0; syncClock(); setAsk(null);
+    setMode("idle"); setMsg("Grabación descartada."); void pump(); void refresh();
+  };
+  const askDiscard = () => setAsk({
+    title: "¿Descartar esta grabación?", text: "Se borra del iPad y del servidor. No se puede recuperar.",
+    options: [{ label: "Descartar grabación", danger: true, run: discardCurrent }],
+  });
+  const hideRec = (id: string) => { ls.set(HIDDEN_KEY, [...new Set([...ls.get<string[]>(HIDDEN_KEY, []), id])]); setHidden(ls.get<string[]>(HIDDEN_KEY, [])); setAsk(null); };
+  const deleteRec = async (r: RecV) => {
+    setAsk(null);
+    try {
+      await api("delete", { id: r.id });
+      ls.set(OPS_KEY, ls.get<Op[]>(OPS_KEY, []).filter((o) => o.id !== r.id)); await dropRecording(r.id);
+      setMsg("Grabación borrada del servidor."); void refresh();
+    } catch (e) { setMsg((e as Error).message); }
+  };
+  const askDelete = (r: RecV) => {
+    const done = r.status === "procesada";
+    setAsk({
+      title: `¿De dónde borro "${r.title || when(r.createdAt)}"?`,
+      text: done
+        ? "Ya está procesada: lo que se guardó en Drive o se publicó en el sitio no se borra desde aquí. Para quitarlo de ahí, pídeselo a Claude."
+        : "Si la borras del servidor, Claude ya no la va a procesar.",
+      options: [
+        { label: "Solo ocultarla en este iPad", run: () => hideRec(r.id) },
+        { label: done ? "Borrarla de la bandeja del servidor" : "Borrarla del servidor (audio y transcripción)", danger: true, run: () => deleteRec(r) },
+      ],
+    });
   };
 
   const continueOrphan = async () => {
@@ -324,6 +368,19 @@ export default function Recorder() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Keep the microphone between recordings (no new permission prompt); let it go when the app is in the background and idle.
+  useEffect(() => {
+    setHidden(ls.get<string[]>(HIDDEN_KEY, []));
+    const away = () => {
+      if (document.visibilityState === "visible" || cur.current) return;
+      stream.current?.getTracks().forEach((t) => t.stop()); stream.current = null;
+      cancelAnimationFrame(raf.current); audioCtx.current?.close().catch(() => {}); audioCtx.current = null;
+    };
+    const wakeCtx = () => { void audioCtx.current?.resume().catch(() => {}); };
+    document.addEventListener("visibilitychange", away); window.addEventListener("pointerdown", wakeCtx);
+    return () => { document.removeEventListener("visibilitychange", away); window.removeEventListener("pointerdown", wakeCtx); };
+  }, []);
+
   // Clock while recording + checks when the app comes back to the front.
   useEffect(() => {
     if (mode !== "recording") return;
@@ -345,14 +402,15 @@ export default function Recorder() {
   const active = mode === "recording" || mode === "paused";
   useEffect(() => {
     if (!active) return;
-    let id = 0;
+    let id = 0; let colors: { ink: string; dim: string } | null = null;
     const draw = () => {
       const cv = canvas.current; const c = cur.current;
       if (cv && c) {
         const dpr = window.devicePixelRatio || 1; const w = cv.clientWidth, h = cv.clientHeight;
         if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
         const g = cv.getContext("2d")!; g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
-        const css = getComputedStyle(cv); const ink = css.getPropertyValue("--wave").trim() || "#15223f"; const dim = css.getPropertyValue("--wave-dim").trim() || "#9aa0ad"; const red = "#c0392b";
+        if (!colors) { const css = getComputedStyle(cv); colors = { ink: css.getPropertyValue("--wave").trim() || "#15223f", dim: css.getPropertyValue("--wave-dim").trim() || "#9aa0ad" }; }
+        const { ink, dim } = colors; const red = "#c0392b";
         // While recording, move with the real clock on every frame (not only when the timer ticks), so it scrolls smoothly.
         const live = rec.current && rec.current.state === "recording" ? recBase.current + Date.now() - takeStart.current : null;
         const ph = live ?? playhead.current;
@@ -366,7 +424,9 @@ export default function Recorder() {
         const i0 = Math.max(0, Math.floor((ph - (mid / PX_PER_PEAK) * PEAK_MS) / PEAK_MS)), i1 = Math.min(Math.ceil(length / PEAK_MS), Math.ceil((ph + (mid / PX_PER_PEAK) * PEAK_MS) / PEAK_MS));
         for (let i = i0; i < i1; i++) {
           const x = mid + ((i * PEAK_MS - ph) / PEAK_MS) * PX_PER_PEAK; const v = Math.max(0.03, c.peaks[i] ?? 0.03);
-          const bh = v * amp; g.fillStyle = i * PEAK_MS < ph ? ink : dim; g.fillRect(x, top + (amp - bh) / 2, PX_PER_PEAK - 1, bh);
+          const bh = Math.max(2, v * amp); g.fillStyle = i * PEAK_MS < ph ? ink : dim;
+          const bw = PX_PER_PEAK - 2, y = top + (amp - bh) / 2;
+          if (g.roundRect) { g.beginPath(); g.roundRect(x, y, bw, bh, bw / 2); g.fill(); } else g.fillRect(x, y, bw, bh);
         }
         g.fillStyle = red; g.fillRect(mid - 1, 0, 2, base); g.beginPath(); g.arc(mid, 3, 4, 0, Math.PI * 2); g.fill();
       }
@@ -447,6 +507,7 @@ export default function Recorder() {
             <div className="grab-row">
               <button className="grab-btn primary wide" onClick={onFinish}>Terminar</button>
             </div>
+            <div className="grab-row"><button className="grab-btn ghost-danger" onClick={askDiscard}>Descartar grabación</button></div>
             {mode === "paused" && <input className="grab-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Título (opcional)" aria-label="Título" />}
           </>)}
           {msg && <p className="grab-msg" role="status">{msg}</p>}
@@ -456,7 +517,8 @@ export default function Recorder() {
           <h2>Grabaciones</h2>
           {waiting > 0 && <div className="grab-card grab-warn">{waiting === 1 ? "1 grabación guardada en el iPad" : `${waiting} grabaciones guardadas en el iPad`}, esperando subir.</div>}
           {!recs.length && !waiting && <p className="grab-muted">Todavía no hay grabaciones.</p>}
-          {recs.map((r) => (
+          {hidden.length > 0 && recs.some((r) => hidden.includes(r.id)) && <button className="grab-btn small-btn" onClick={() => { ls.set(HIDDEN_KEY, []); setHidden([]); }}>Mostrar ocultas</button>}
+          {recs.filter((r) => !hidden.includes(r.id)).map((r) => (
             <div key={r.id} className="grab-card">
               <div className="grab-row spread">
                 <b>{r.title || when(r.createdAt)}</b>
@@ -466,11 +528,25 @@ export default function Recorder() {
               {r.nota && <div className="small">{r.nota}</div>}
               {r.error && <div className="small grab-err">{r.error}</div>}
               {r.audioUrl && <audio controls preload="none" src={r.audioUrl} />}
-              {r.status === "error" && !r.busy && <button className="grab-btn" onClick={() => api("retry", { id: r.id }).then(refresh).catch((e) => setMsg(e.message))}>Reintentar</button>}
+              <div className="grab-row left">
+                {r.status === "error" && !r.busy && <button className="grab-btn" onClick={() => api("retry", { id: r.id }).then(refresh).catch((e) => setMsg(e.message))}>Reintentar</button>}
+                {!r.busy && r.status !== "subiendo" && r.status !== "transcribiendo" && <button className="grab-btn small-btn" onClick={() => askDelete(r)}>Borrar</button>}
+              </div>
             </div>
           ))}
         </section>
       </>)}
+
+      {ask && (
+        <div className="grab-sheet" role="dialog" aria-modal="true" onClick={() => setAsk(null)}>
+          <div className="grab-card grab-sheet-box" onClick={(e) => e.stopPropagation()}>
+            <h3>{ask.title}</h3>
+            <p className="grab-muted">{ask.text}</p>
+            {ask.options.map((o) => <button key={o.label} className={`grab-btn wide ${o.danger ? "danger" : ""}`} onClick={() => void o.run()}>{o.label}</button>)}
+            <button className="grab-btn wide" onClick={() => setAsk(null)}>Cancelar</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -496,6 +572,12 @@ const CSS = `
 .grab-big.pause span{width:38px;height:38px;border-radius:8px}
 .grab-biglabel{font-weight:600;color:var(--ink,#15223f)}
 .grab-row{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin:10px 0}
+.grab-row.left{justify-content:flex-start;margin:8px 0 0}
+.grab-btn.small-btn{padding:7px 12px;font-size:.9rem}
+.grab-btn.ghost-danger{background:transparent;border-color:transparent;color:var(--danger,#8e2f2f);font-weight:600}
+.grab-sheet{position:fixed;inset:0;background:rgba(0,0,0,.4);display:grid;place-items:end center;padding:16px 16px calc(env(safe-area-inset-bottom) + 16px);z-index:1001}
+.grab-sheet-box{width:100%;max-width:460px;display:grid;gap:10px;text-align:center}
+.grab-sheet-box h3{margin:4px 0 0;color:var(--ink,#15223f)}
 .grab-row.spread{justify-content:space-between;margin:0 0 4px}
 .grab-btn{border:1px solid var(--line-strong,#bbb);background:var(--surface,#fff);color:var(--ink,#15223f);border-radius:12px;padding:12px 16px;font-size:1rem;cursor:pointer}
 .grab-btn.primary{background:var(--ink,#15223f);color:var(--on-ink,#fff);border-color:var(--ink,#15223f)}

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { COOKIE, adminEnabled, checkPassword, isAdmin, isSecure, makeToken } from "@/lib/admin-auth";
 import { addChunk, createRec, deleteRec, discardTake, endTake, getRec, getTranscript, listRecs, patchRec, validId, type Rec } from "@/lib/grabadora/store";
 import { isRunning, processRec } from "@/lib/grabadora/process";
+import { r2DeletePrefix } from "@/lib/ingest/r2";
 import { rateLimited, clientIp } from "@/lib/zone/http";
 
 export const runtime = "nodejs";
@@ -74,7 +75,9 @@ export async function POST(req: Request, { params }: P) {
     case "delete": {
       if (!validId(body.id)) return j({ error: "id inválido" }, 400);
       const r = getRec(body.id); if (!r) return j({ ok: true });
-      if (r.status !== "grabando" && r.status !== "error") return j({ error: "solo se puede borrar una grabación sin terminar o con error" }, 409);
+      if (isRunning(r.id) || r.status === "subiendo" || r.status === "transcribiendo") return j({ error: "Se está procesando; bórrala cuando termine." }, 409);
+      // A processed recording's audio may already be used by the published class: keep it; only the inbox entry goes.
+      if (r.r2Key && r.status !== "procesada") await r2DeletePrefix(r.r2Key).catch(() => {});
       deleteRec(r.id); return j({ ok: true });
     }
     default: return j({ error: "acción desconocida" }, 404);
