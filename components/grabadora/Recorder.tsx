@@ -59,8 +59,8 @@ export default function Recorder() {
   const [ask, setAsk] = useState<{ title: string; text: string; options: { label: string; danger?: boolean; run: () => unknown }[] } | null>(null);
   const [hidden, setHidden] = useState<string[]>([]);
   const [kind, setKind] = useState<"audio" | "video">("audio"); const [quality, setQuality] = useState<Quality>("720");
-  const [isVideo, setIsVideo] = useState(false);
-  const preview = useRef<HTMLVideoElement | null>(null);
+  const [isVideo, setIsVideo] = useState(false); const [full, setFull] = useState(false);
+  const preview = useRef<HTMLVideoElement | null>(null); const streamQ = useRef<Quality | undefined>(undefined);
   const [msg, setMsg] = useState(""); const [warn, setWarn] = useState("");
   const [pw, setPw] = useState(""); const [title, setTitle] = useState("");
   const [pos, setPos] = useState(0); const [len, setLen] = useState(0);
@@ -188,7 +188,7 @@ export default function Recorder() {
   const getStream = async (q?: Quality) => {
     const s0 = stream.current;
     const wantVideo = !!q, hasVideo = !!s0?.getVideoTracks().length;
-    if (s0 && wantVideo === hasVideo && s0.getAudioTracks().some((t) => t.readyState === "live" && !t.muted) && (!wantVideo || s0.getVideoTracks().some((t) => t.readyState === "live"))) { showPreview(s0); return s0; }
+    if (s0 && wantVideo === hasVideo && (!wantVideo || streamQ.current === q) && s0.getAudioTracks().some((t) => t.readyState === "live" && !t.muted) && (!wantVideo || s0.getVideoTracks().some((t) => t.readyState === "live"))) { showPreview(s0); return s0; }
     s0?.getTracks().forEach((t) => t.stop());
     const Q = q ? QUALITIES[q] : null;
     const s = await navigator.mediaDevices.getUserMedia({
@@ -197,7 +197,7 @@ export default function Recorder() {
     });
     showPreview(s);
     s.getAudioTracks().forEach((t) => { t.onended = () => onMicLost(); });
-    stream.current = s; meter(s); return s;
+    stream.current = s; streamQ.current = q; meter(s); return s;
   };
 
   const showPreview = (s: MediaStream) => {
@@ -321,7 +321,7 @@ export default function Recorder() {
     await Promise.allSettled([...puts.current]); // the last piece must be on the iPad before "finish" is queued
     if (!c.takes.some((t) => t.durMs > 0)) { setMsg("No hay nada grabado."); return; }
     ls.set(OPS_KEY, [...ls.get<Op[]>(OPS_KEY, []).filter((o) => o.id !== c.id), { id: c.id, title: title.trim() || undefined }]);
-    cur.current = null; saveCur(null); freeUrls(); setTitle(""); playhead.current = 0; syncClock(); setIsVideo(false); setKind("audio");
+    cur.current = null; saveCur(null); freeUrls(); setTitle(""); playhead.current = 0; syncClock(); setIsVideo(false); setKind("audio"); setFull(false);
     setMode("idle");
     setMsg(navigator.onLine ? "Guardada. Se termina de subir y Claude la clasificará." : "Guardada en el iPad. Sin internet: se sube sola cuando vuelva la conexión (abre la grabadora con internet).");
     void pump();
@@ -329,12 +329,12 @@ export default function Recorder() {
 
   /** Throw away the recording on screen: its pieces on the iPad, the queued upload and what reached the server. */
   const discardCurrent = async () => {
-    const c = cur.current; if (!c) return;
+    const c = cur.current; if (!c) return; const wasVideo = !!c.video;
     stopPlay(); if (rec.current) await stopTake().catch(() => {});
     unlockScreen(); await Promise.allSettled([...puts.current]);
     ls.set(OPS_KEY, ls.get<Op[]>(OPS_KEY, []).filter((o) => o.id !== c.id));
     await dropRecording(c.id); api("delete", { id: c.id }).catch(() => {});
-    cur.current = null; saveCur(null); freeUrls(); setTitle(""); playhead.current = 0; syncClock(); setAsk(null); setIsVideo(false); setKind("audio");
+    cur.current = null; saveCur(null); freeUrls(); setTitle(""); playhead.current = 0; syncClock(); setAsk(null); setIsVideo(false); setKind(wasVideo ? "video" : "audio");
     setMode("idle"); setMsg("Grabación descartada."); void pump(); void refresh();
   };
   const askDiscard = () => setAsk({
@@ -444,6 +444,19 @@ export default function Recorder() {
   // Waveform: bars scroll past a fixed line in the middle, like Voice Memos.
   const active = mode === "recording" || mode === "paused";
   useEffect(() => { if (active && isVideo && stream.current) showPreview(stream.current); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [active, isVideo]);
+  // Video mode before recording: show the camera so he can frame himself; recording starts only on the red button.
+  const camIdle = !active && mode !== "loading" && mode !== "login" && kind === "video";
+  useEffect(() => {
+    if (!camIdle) {
+      if (!active && kind === "audio" && stream.current?.getVideoTracks().length) { stream.current.getTracks().forEach((t) => t.stop()); stream.current = null; }
+      if (!active && kind === "audio") setFull(false);
+      return;
+    }
+    const open = () => { if (document.visibilityState === "visible") getStream(quality).catch((e) => setMsg((e as Error).name === "NotAllowedError" ? "Permite la cámara y el micrófono para ofirsegal.app en los ajustes del iPad." : (e as Error).message)); };
+    open(); document.addEventListener("visibilitychange", open);
+    return () => document.removeEventListener("visibilitychange", open);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [camIdle, quality, active, kind]);
   useEffect(() => {
     if (!active) return;
     let id = 0; let colors: { ink: string; dim: string } | null = null;
@@ -520,6 +533,22 @@ export default function Recorder() {
         )}
 
         <section className="grab-main">
+          {((active && isVideo) || camIdle) && (
+            <div className={`grab-cam ${full ? "full" : ""}`}>
+              <video ref={(v) => { preview.current = v; if (v && stream.current) showPreview(stream.current); }} className="grab-preview" muted playsInline autoPlay />
+              {!full && <button className="grab-btn small-btn" onClick={() => setFull(true)}>Pantalla completa</button>}
+              {full && (
+                <div className="grab-fsbar">
+                  <span className={`grab-fsclock ${mode === "recording" ? "on" : ""}`}>{active ? fmtTenths(pos) : "00:00"}</span>
+                  {!active && <button className="grab-rec mini" onClick={onRecord} aria-label="Grabar"><span /></button>}
+                  {mode === "recording" && <button className="grab-big pause mini" onClick={onPause} aria-label="Pausar"><span /></button>}
+                  {mode === "paused" && <button className="grab-big mini" onClick={onContinue} aria-label="Reanudar"><span /></button>}
+                  {mode === "paused" && <button className="grab-btn primary" onClick={onFinish}>Terminar</button>}
+                  <button className="grab-btn" onClick={() => setFull(false)}>Salir</button>
+                </div>
+              )}
+            </div>
+          )}
           {!active && (<>
             <div className="grab-clock">00:00</div>
             <div className="grab-state">Lista para grabar</div>
@@ -536,7 +565,6 @@ export default function Recorder() {
           </>)}
 
           {active && (<>
-            <video ref={preview} className="grab-preview" muted playsInline autoPlay style={{ display: isVideo ? "block" : "none" }} />
             <div className={`grab-clock ${mode === "recording" ? "on" : ""}`}>{fmtTenths(pos)}</div>
             <div className="grab-state">{mode === "recording" ? (liveTake.current?.ref ? "Reemplazando" : "Grabando") : playing ? "Reproduciendo" : `En pausa · dura ${fmt(len)}`}</div>
             <canvas ref={canvas} className={`grab-wave ${mode === "paused" ? "scrub" : ""}`} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
@@ -631,7 +659,17 @@ const CSS = `
 .grab-seg button{border:0;background:var(--surface,#fff);color:var(--ink,#15223f);padding:10px 14px;font-size:.95rem;cursor:pointer}
 .grab-seg button+button{border-left:1px solid var(--line-strong,#bbb)}
 .grab-seg button.on{background:var(--ink,#15223f);color:var(--on-ink,#fff)}
-.grab-preview{width:100%;max-width:560px;margin:0 auto 8px;border-radius:12px;background:#000;aspect-ratio:16/9;object-fit:cover;transform:scaleX(-1)}
+.grab-preview{width:100%;max-width:560px;margin:0 auto 8px;border-radius:12px;background:#000;aspect-ratio:16/9;object-fit:cover;transform:scaleX(-1);display:block}
+.grab-cam{text-align:center;margin-bottom:8px}
+.grab-cam.full{position:fixed;inset:0;z-index:50;background:#000;margin:0;display:flex;flex-direction:column}
+.grab-cam.full .grab-preview{flex:1;max-width:none;width:100%;height:100%;border-radius:0;aspect-ratio:auto;object-fit:contain;margin:0}
+.grab-fsbar{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;gap:16px;padding:16px 16px calc(16px + env(safe-area-inset-bottom));background:linear-gradient(transparent,rgba(0,0,0,.65))}
+.grab-fsclock{color:#fff;font-variant-numeric:tabular-nums;font-size:22px;min-width:84px}
+.grab-fsclock.on{color:#ff6b5e}
+.grab-rec.mini,.grab-big.mini{width:72px;height:72px;margin:0;border-color:#fff}
+.grab-rec.mini span{width:50px;height:50px}
+.grab-big.mini span{width:44px;height:44px}
+.grab-big.pause.mini span{width:28px;height:28px}
 .grab-row.left{justify-content:flex-start;margin:8px 0 0}
 .grab-btn.small-btn{padding:7px 12px;font-size:.9rem}
 .grab-btn.ghost-danger{background:transparent;border-color:transparent;color:var(--danger,#8e2f2f);font-weight:600}
