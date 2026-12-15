@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import AdminGate from "@/components/admin/AdminGate";
+import AdminTabs from "@/components/admin/AdminTabs";
 import type { CategoryNode, MaamarCard } from "@/lib/maamarim/types";
 
 type State = { cards: MaamarCard[]; tree: CategoryNode[]; mcpUrl: string | null; uploadUrl: string | null; tokenFromEnv: boolean };
@@ -37,10 +38,11 @@ function Panel() {
     window.scrollTo({ top: 0, behavior: "smooth" }); return "Cargado para editar: cambia el texto o la ficha y pulsa «Guardar».";
   });
 
-  if (!st) return <p className="muted">Cargando…</p>;
+  if (!st) return <div><AdminTabs active="maamarim" /><p className="muted">Cargando…</p></div>;
   return (
     <div>
-      <p style={{ display: "flex", gap: 8, flexWrap: "wrap" }}><Link className="chip" href="/admin">Estado / costos</Link><Link className="chip" href="/admin/drive">Drive</Link><Link className="chip" href="/maamarim">Ver biblioteca →</Link></p>
+      <AdminTabs active="maamarim" />
+      <p style={{ display: "flex", gap: 8, flexWrap: "wrap" }}><Link className="chip" href="/maamarim">Ver la biblioteca en el sitio →</Link></p>
       <h1 className="page-title">Maamarim</h1>
       {msg && <p role="status" style={{ ...box, borderColor: msg.startsWith("Error") ? "var(--danger)" : "var(--gold)" }}>{msg}</p>}
 
@@ -140,5 +142,5 @@ function Panel() {
 }
 
 export default function AdminMaamarim() {
-  return <div style={{ maxWidth: 980, margin: "0 auto", padding: "8px 0 120px", color: "var(--text)" }}><AdminGate title="Admin · maamarim"><Panel /></AdminGate></div>;
+  return <div style={{ maxWidth: 980, margin: "0 auto", padding: "8px var(--gutter) 120px", color: "var(--text)" }}><AdminGate title="Administración"><Panel /></AdminGate></div>;
 }

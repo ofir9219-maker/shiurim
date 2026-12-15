@@ -55,7 +55,9 @@ async function listOp(url: URL) {
   const rows = kids.filter((k) => (!foldersOnly || drive.isFolder(k)) && (!q || k.name.toLowerCase().includes(q))).map((k) => {
     if (drive.isFolder(k)) {
       const col = colls.get(k.id);
-      return { kind: "folder" as const, id: k.id, name: k.name, collection: col ? { name: col.name, slug: col.slug, published: col.published } : null };
+      const r = resolveSettings([...fullPath, k.id]);
+      return { kind: "folder" as const, id: k.id, name: k.name, collection: col ? { name: col.name, slug: col.slug, published: col.published } : null,
+        sync: r.settings.autoSync, published: r.published, series: r.collection?.name ?? null };
     }
     if (!drive.isAudio(k)) return { kind: "file" as const, id: k.id, name: k.name, size: Number(k.size || 0) };
     const item = sched.state.items[k.id];
@@ -67,7 +69,25 @@ async function listOp(url: URL) {
   const page = rows.slice(offset, offset + limit);
   const res = resolveSettings(fullPath);
   return NextResponse.json({ folderId, breadcrumbs, path: fullPath, total: rows.length, offset, next: offset + limit < rows.length ? offset + limit : null, items: page,
-    inherited: res.collection ? { name: res.collection.name, folderId: res.collection.folderId } : null });
+    inherited: res.collection ? { name: res.collection.name, folderId: res.collection.folderId } : null,
+    sync: res.settings.autoSync, published: res.published, own: colls.has(folderId) });
+}
+
+/** Every series (collection) with its resolved auto-sync, publish state and where the sync setting comes from. */
+async function syncedOp() {
+  const all = listCollections();
+  const sched = scheduler();
+  const out = [];
+  for (const c of all) {
+    let p: string[] = [c.folderId];
+    try { p = await ancestorPath(c.folderId); } catch { /* keep single level */ }
+    const r = resolveSettings(p, all);
+    const fromId = r.from.autoSync;
+    const pending = Object.values(sched.state.items).filter((i) => i.collectionId === c.folderId && i.status !== "done").length;
+    out.push({ folderId: c.folderId, name: c.name, slug: c.slug, published: c.published, sync: r.settings.autoSync,
+      syncFrom: fromId === c.folderId ? "own" : fromId === "default" ? "default" : all.find((x) => x.folderId === fromId)?.name ?? "superior", pending });
+  }
+  return NextResponse.json({ items: out, pollMinutes: pollMinutes(), lastPoll: sched.state.lastPoll ?? null, nextPollAt: sched.nextPollAt });
 }
 
 async function searchOp(url: URL) {
@@ -133,6 +153,7 @@ export async function GET(req: Request, ctx: Ctx) {
         });
       }
       case "list": return await listOp(url);
+      case "synced": return await syncedOp();
       case "search": return await searchOp(url);
       case "resolve": {
         const id = url.searchParams.get("folderId"); if (!id) return bad("folderId");

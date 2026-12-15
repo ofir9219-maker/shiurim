@@ -32,7 +32,7 @@ export default function ZonePanel({ compact = false }: { compact?: boolean }) {
   return (
     <section className="card" style={{ padding: "var(--sp-4)", marginTop: "var(--sp-4)" }} aria-label="Zona IA">
       <div className="dc-bar"><h2 className="grow" style={{ margin: 0 }}>Zona IA ({open} por hacer)</h2>
-        {compact && <a className="btn-ghost btn btn-sm" href="/admin/drive">Ver cola →</a>}</div>
+        {compact && <a className="btn-ghost btn btn-sm" href="/admin/zona-ia">Ver cola →</a>}</div>
       <p className="muted" style={{ fontSize: "var(--fs-sm)" }}>Pega este único enlace en una IA con acceso HTTP: ella lee las instrucciones, toma los JSON de la cola y devuelve los corregidos.</p>
       <div className="dc-bar">
         <button className="btn btn-sm" onClick={copy} disabled={!z.enabled}>Copiar enlace para la IA</button>

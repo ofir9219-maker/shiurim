@@ -51,12 +51,15 @@ export default function SettingsPanel({ folderId, folderName, state, onClose, on
     <div className="drawer-backdrop" onClick={onClose} />
     <aside className="drawer side" role="dialog" aria-label="Ajustes de la carpeta" style={{ width: "min(520px, 94vw)" }}>
       <div className="dc-x"><h2 dir="auto">Ajustes · {folderName}</h2><button className="btn-ghost btn-icon btn" onClick={onClose} aria-label="Cerrar">✕</button></div>
-      <p className="muted" style={{ fontSize: "var(--fs-sm)" }}>{info.own ? "Esta carpeta es una serie." : "Esta carpeta aún no es una serie: al guardar lo será."} Cada opción puede quedar en «Automático»: entonces esta carpeta usa lo mismo que su carpeta superior (o la configuración general si no hay ninguna). Si eliges un valor, solo cambia para esta carpeta y sus subcarpetas.</p>
+      <p className="muted" style={{ fontSize: "var(--fs-sm)" }}>{info.own ? "Esta carpeta es una serie." : "Esta carpeta aún no es una serie: al guardar lo será."} Lo que dejes en «Automático» se copia de la carpeta de arriba. Lo que elijas aquí vale para esta carpeta y sus subcarpetas.</p>
       <div className="dc-form">
-        <fieldset><legend>Serie y publicación</legend>
+        <fieldset><legend>Lo principal</legend>
+          <label>Sincronizar sola: transcribir los audios nuevos sin pedirlo{sel(bool(o.autoSync), (v) => upd("", "autoSync", v === "" ? undefined : v === "1"), [["1", "Sí, se sincroniza sola"], ["0", "No, solo cuando yo lo pida"]], `Automático (${P.autoSync ? "sí" : "no"})`)}{hint("autoSync", o.autoSync, P.autoSync ? "sí" : "no")}</label>
+          <label style={{ display: "flex", gap: 10, alignItems: "center", color: "var(--text)" }}><input type="checkbox" style={{ width: 22, height: 22, accentColor: "var(--ink)" }} checked={published} onChange={(e) => setPublished(e.target.checked)} /> Publicar en la web (las clases salen en el sitio)</label>
+        </fieldset>
+        <fieldset><legend>Serie en el sitio</legend>
           <label>Nombre de la serie<input className="input" value={name} onChange={(e) => setName(e.target.value)} dir="auto" /></label>
           <label>Dirección en la web (/c/…)<input className="input" value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="se genera del nombre" /></label>
-          <label style={{ display: "flex", gap: 10, alignItems: "center", color: "var(--text)" }}><input type="checkbox" style={{ width: 22, height: 22, accentColor: "var(--ink)" }} checked={published} onChange={(e) => setPublished(e.target.checked)} /> Publicar en la web</label>
           {published && <><label>Título de la sección<input className="input" value={o.publish?.title ?? ""} onChange={(e) => upd("publish", "title", e.target.value)} placeholder={name} dir="auto" /></label>
             <label>Descripción<textarea className="input" rows={3} value={o.publish?.description ?? ""} onChange={(e) => upd("publish", "description", e.target.value)} /></label></>}
           <label>Subcarpetas en la web{sel(bool(o.subfolders), (v) => upd("", "subfolders", v === "" ? undefined : v === "1"), [["1", "Respetar subcarpetas: categorías padre/hijo, en el orden de Drive"], ["0", "No: todas las clases juntas"]], `Automático (${P.subfolders !== false ? "respetar subcarpetas" : "todas juntas"})`)}{hint("subfolders", o.subfolders, P.subfolders !== false ? "respetar subcarpetas" : "todas juntas")}</label>
@@ -64,7 +67,6 @@ export default function SettingsPanel({ folderId, folderName, state, onClose, on
         <fieldset><legend>Transcripción (Fal o AssemblyAI)</legend>
           <label>Modelo{sel(o.transcription?.model, (v) => upd("transcription", "model", v), models.map((m) => [m.id, m.label]), `Automático (${models.find((m) => m.id === P.model)?.label ?? P.model})`)}{hint("model", o.transcription?.model, models.find((m) => m.id === P.model)?.label ?? P.model)}</label>
           <label>Idioma{sel(o.transcription?.language, (v) => upd("transcription", "language", v), state.languages.map((l) => [l.code, l.label]), `Automático (${state.languages.find((l) => l.code === P.language)?.label ?? P.language})`)}{hint("language", o.transcription?.language, P.language)}</label>
-          <label>Sincronización automática{sel(bool(o.autoSync), (v) => upd("", "autoSync", v === "" ? undefined : v === "1"), [["1", "Sí: transcribir audios nuevos"], ["0", "No"]], `Automático (${P.autoSync ? "sí" : "no"})`)}{hint("autoSync", o.autoSync, P.autoSync ? "sí" : "no")}</label>
         </fieldset>
         <fieldset><legend>Después de transcribir</legend>
           <label>Posproceso{sel(o.postprocess, (v) => upd("", "postprocess", v), Object.entries(POST_LABEL), `Automático (${POST_LABEL[P.postprocess]})`)}{hint("postprocess", o.postprocess, POST_LABEL[P.postprocess])}</label>

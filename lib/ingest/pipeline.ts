@@ -234,7 +234,7 @@ async function stepIndex(c: Ctx, it: Item) {
   };
   if (!inv.some((x) => x.id === it.id)) writeJson(dataPath("inventory.json"), [...inv, e]);
   else if (!repoInventory().some((x) => x.id === it.id)) writeJson(dataPath("inventory.json"), inv.map((x) => (x.id === it.id ? { ...x, ...e } : x)));
-  if (!cfg.published) c.log(`«${it.newName || it.name}» terminada, pero su serie no está publicada: no aparece en el sitio (activa «Publicar en la web» en /admin/drive)`);
+  if (!cfg.published) c.log(`«${it.newName || it.name}» terminada, pero su serie no está publicada: no aparece en el sitio (activa «Publicar en la web» en /admin, Ajustes de la carpeta)`);
   if (cfg.published) {
     if (!it.r2Key) { const { mirrorCollectionAudio } = await import("../center/mirror"); await mirrorCollectionAudio(it.collectionId ?? BERAJOT_ID(), c.log).catch(() => 0); it.r2Key = r2ObjectKey(it); }
     await reindex(c.log);
