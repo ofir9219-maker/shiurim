@@ -11,7 +11,7 @@ type P = { params: Promise<{ action: string }> };
 const j = (v: unknown, status = 200) => NextResponse.json(v, { status, headers: { "cache-control": "no-store" } });
 const view = (r: Rec) => ({
   id: r.id, title: r.title, createdAt: r.createdAt, endedAt: r.endedAt, status: r.status, durationMs: r.durationMs, error: r.error,
-  takes: r.takes.map((t) => ({ n: t.n, chunks: t.chunks, bytes: t.bytes, discarded: !!t.discarded, ended: !!t.endedAt })),
+  takes: r.takes.map((t) => ({ n: t.n, chunks: t.chunks, bytes: t.bytes, discarded: !!t.discarded, ended: !!t.endedAt, ref: t.ref })),
   audioUrl: r.audioUrl, folderName: r.folderName, driveName: r.driveName, nota: r.nota, busy: isRunning(r.id), hasTranscript: !!getTranscript(r.id),
 });
 const LONG_DAYS = 180; // the iPad home-screen app keeps its own cookie: stay signed in
@@ -34,7 +34,12 @@ export async function POST(req: Request, { params }: P) {
     const id = u.searchParams.get("id"), take = Number(u.searchParams.get("take")), seq = Number(u.searchParams.get("seq"));
     if (!validId(id)) return j({ error: "id inválido" }, 400);
     const buf = Buffer.from(await req.arrayBuffer());
-    try { const r = addChunk(id, take, seq, buf); return j({ ok: true, bytes: r.takes.find((t) => t.n === take)?.bytes ?? 0 }); }
+    const rt = Number(u.searchParams.get("rt")), ro = Number(u.searchParams.get("ro"));
+    const ref = Number.isInteger(rt) && rt >= 1 && Number.isFinite(ro) && ro >= 0 ? { take: rt, offsetMs: Math.round(ro) } : undefined;
+    try {
+      // The iPad names the recording itself, so it can record with no internet; the first chunk to arrive creates it.
+      if (!getRec(id)) createRec(u.searchParams.get("mime") || "audio/mp4", undefined, id);
+      const r = addChunk(id, take, seq, buf, ref); return j({ ok: true, bytes: r.takes.find((t) => t.n === take)?.bytes ?? 0 }); }
     catch (e) { return j({ error: (e as Error).message }, 409); }
   }
 
@@ -42,7 +47,8 @@ export async function POST(req: Request, { params }: P) {
   switch (action) {
     case "start": {
       const mime = typeof body.mime === "string" && body.mime ? body.mime : "audio/mp4";
-      return j({ rec: view(createRec(mime, body.title)) });
+      try { return j({ rec: view(createRec(mime, body.title, validId(body.id) ? body.id : undefined)) }); }
+      catch (e) { return j({ error: (e as Error).message }, 400); }
     }
     case "end-take": case "discard-take": {
       if (!validId(body.id) || typeof body.take !== "number") return j({ error: "datos inválidos" }, 400);

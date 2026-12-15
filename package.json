@@ -17,6 +17,7 @@
     "test:ingest": "node --import tsx --test tests/ingest.test.ts tests/ingest-drive.test.ts",
     "test:center": "node --import tsx --test tests/center.test.ts tests/center-e2e.test.ts tests/series.test.ts tests/zone.test.ts",
     "test:maamarim": "node --import tsx --test tests/maamarim.test.ts",
+    "test:grabadora": "node --import tsx --test tests/grabadora.test.ts",
     "test:agent": "node --import tsx --test tests/agent.test.ts"
   },
   "dependencies": {

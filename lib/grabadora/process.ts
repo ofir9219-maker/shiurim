@@ -8,6 +8,7 @@ import { ffmpegBin, parseDuration } from "../ingest/ffmpeg";
 import { r2Put, r2Ready, publicUrl } from "../ingest/r2";
 import { assemblyTranscribe } from "../ingest/assembly";
 import { DEFAULT_FAL_MODEL, DEFAULT_LANGUAGE } from "../center/fal-models";
+import { compose, type Piece, type TLTake } from "./timeline";
 import { getRec, joinTake, listRecs, liveTakes, patchRec, removeTakes, saveTranscript, wordsToSegments, type Rec } from "./store";
 
 const running = new Set<string>();
@@ -21,17 +22,34 @@ function ff(args: string[]): Promise<{ code: number; err: string }> {
   }));
 }
 
-/** Takes -> one mono AAC .m4a (re-encoded, so takes with different init segments join cleanly). */
+/** Exact length of a take, by decoding it (fragmented MP4 from Safari often has no duration in its header). */
+async function decodedMs(file: string): Promise<number> {
+  const res = await ff(["-hide_banner", "-nostats", "-i", file, "-vn", "-f", "null", "-progress", "pipe:2", "-"]);
+  const all = [...res.err.matchAll(/out_time_us=(\d+)/g)];
+  if (all.length) return Math.round(Number(all[all.length - 1][1]) / 1000);
+  const t = [...res.err.matchAll(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/g)].pop();
+  return t ? Math.round((Number(t[1]) * 3600 + Number(t[2]) * 60 + Number(t[3])) * 1000) : 0;
+}
+
+/** Takes -> one mono AAC .m4a, laid out on the timeline (appended takes in order; "reemplazar" takes over the
+ *  part they were recorded over). Re-encoded, so takes with different init segments join cleanly. */
 export async function buildAudio(r: Rec, outDir: string): Promise<{ file: string; durationMs: number }> {
   const takes = liveTakes(r);
   if (!takes.length) throw new Error("la grabación no tiene audio");
   fs.mkdirSync(outDir, { recursive: true });
-  const inputs: string[] = [];
-  for (const t of takes) { const f = path.join(outDir, `take-${t.n}${r.ext}`); joinTake(r.id, t.n, f); inputs.push(f); }
+  const files = new Map<number, string>(); const tl: TLTake[] = [];
+  for (const t of takes) {
+    const f = path.join(outDir, `take-${t.n}${r.ext}`); joinTake(r.id, t.n, f); files.set(t.n, f);
+    tl.push({ n: t.n, durMs: await decodedMs(f), ref: t.ref ?? null });
+  }
+  const { pieces } = compose(tl);
+  if (!pieces.length) throw new Error("la grabación no tiene audio");
   const out = path.join(outDir, `${r.id}.m4a`);
   const args = ["-y", "-hide_banner"];
-  for (const f of inputs) args.push("-fflags", "+genpts+discardcorrupt", "-i", f);
-  const filter = inputs.map((_, i) => `[${i}:a]`).join("") + `concat=n=${inputs.length}:v=0:a=1[a]`;
+  for (const p of pieces) args.push("-fflags", "+genpts+discardcorrupt", "-i", files.get(p.take)!);
+  const whole = (p: Piece) => p.src0 === 0 && p.src1 === tl.find((t) => t.n === p.take)!.durMs;
+  const filter = pieces.map((p, i) => whole(p) ? `[${i}:a]anull[p${i}]` : `[${i}:a]atrim=start=${(p.src0 / 1000).toFixed(3)}:end=${(p.src1 / 1000).toFixed(3)},asetpts=PTS-STARTPTS[p${i}]`).join(";")
+    + ";" + pieces.map((_, i) => `[p${i}]`).join("") + `concat=n=${pieces.length}:v=0:a=1[a]`;
   args.push("-filter_complex", filter, "-map", "[a]", "-ac", "1", "-ar", "44100", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", out);
   const res = await ff(args);
   if (res.code !== 0 || !fs.existsSync(out) || fs.statSync(out).size < 1000) throw new Error(`ffmpeg no pudo unir el audio: ${res.err.split("\n").filter(Boolean).slice(-3).join(" | ")}`);

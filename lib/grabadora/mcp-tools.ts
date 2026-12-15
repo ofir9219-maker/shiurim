@@ -10,6 +10,12 @@ const local = (iso?: string) => iso ? new Date(iso).toLocaleString("es-MX", { ti
 
 export const GRABADORA_TOOLS = [
   {
+    name: "grabadora_quitar_clase",
+    description: "Quita del sitio una clase que entró por la carpeta de Drive (la publicó el sitio): manda a la papelera de Drive su audio, .md y .json (se pueden recuperar 30 días), la saca del buscador y borra su audio público. Solo con el pedido explícito de Ofir. 'audio_id' es el id de Drive del audio de la clase.",
+    inputSchema: { type: "object", required: ["audio_id", "confirmar"], properties: { audio_id: { type: "string" }, confirmar: { type: "boolean", description: "Debe ser true." } } },
+  },
+
+  {
     name: "grabadora_listar",
     description: "Bandeja de la grabadora (ofirsegal.app/grabadora): grabaciones con fecha y hora local de México, duración, título y estado (grabando, subiendo, transcribiendo, lista = transcrita y por clasificar, error, procesada). Por defecto muestra las que no están procesadas.",
     inputSchema: { type: "object", properties: { todas: { type: "boolean", description: "true = incluir también las procesadas." } } },
@@ -97,6 +103,15 @@ export async function callGrabadoraTool(name: string, args: Record<string, unkno
       if (args.estado === "procesada" && r.status !== "lista" && r.status !== "procesada") return text(`Todavía no está transcrita (estado ${r.status}).`, true);
       const p = patchRec(id, { status: args.estado === "procesada" ? "procesada" : "lista", procesadaAt: args.estado === "procesada" ? new Date().toISOString() : undefined, ...(nota !== undefined ? { nota } : {}), ...(titulo ? { title: titulo } : {}) })!;
       return text(`Hecho: ${line(p)}`);
+    }
+    case "grabadora_quitar_clase": {
+      const audioId = typeof args.audio_id === "string" ? args.audio_id.trim() : "";
+      if (!audioId || args.confirmar !== true) return text("Falta audio_id o confirmar=true.", true);
+      try {
+        const { unpublishClass } = await import("./unpublish");
+        const r = await unpublishClass(audioId, (m) => console.log(`grabadora: ${m}`));
+        return text(`Quitada del sitio: ${r.title}. ${r.trashed} archivo(s) a la papelera de Drive${r.r2 ? "; audio público borrado" : ""}; buscador reconstruido.`);
+      } catch (e) { return text(`No se pudo quitar: ${(e as Error).message}`, true); }
     }
     default: return null;
   }

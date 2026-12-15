@@ -1,19 +1,34 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { allChunks, delChunk, keyOf, putChunk } from "./idb";
+import { chunksOf, dropRecording, keyOf, putChunk, unsentChunks } from "./idb";
+import { compose, locate, pieceAt, type Piece, type TakeRef, type TLTake } from "@/lib/grabadora/timeline";
 
 type TakeV = { n: number; chunks: number; bytes: number; discarded: boolean; ended: boolean };
 type RecV = { id: string; title?: string; createdAt: string; status: string; durationMs?: number; error?: string; takes: TakeV[]; audioUrl?: string; folderName?: string; driveName?: string; nota?: string; busy: boolean };
-type Cur = { id: string; take: number; seq: number; startedAt: string; elapsedMs: number };
-type Mode = "loading" | "login" | "idle" | "recording" | "paused" | "finishing";
+/** The recording in progress. Lives in localStorage so it survives a closed app; its audio lives in IndexedDB. */
+type Cur = { id: string; mime: string; take: number; seq: number; startedAt: string; takes: TLTake[]; peaks: number[] };
+type Op = { id: string; title?: string };
+type Mode = "loading" | "login" | "idle" | "recording" | "paused";
 
-const SLICE_MS = 10_000;
-const CUR_KEY = "grabadora:current";
+const SLICE_MS = 5_000;
+const PEAK_MS = 100;           // one waveform bar per 100 ms
+const PX_PER_PEAK = 3;          // 30 px per second, like Voice Memos
+const CUR_KEY = "grabadora:current", OPS_KEY = "grabadora:ops", AUTH_KEY = "grabadora:auth", LIST_KEY = "grabadora:list";
 const STATUS: Record<string, string> = { grabando: "Sin terminar", subiendo: "Subiendo audio", transcribiendo: "Transcribiendo", lista: "Lista, esperando a Claude", error: "Error", procesada: "Procesada" };
 const fmt = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return `${h ? h + ":" : ""}${String(m).padStart(2, "0")}:${String(x).padStart(2, "0")}`; };
+const fmtTenths = (ms: number) => `${fmt(ms)},${Math.floor(Math.max(0, ms) / 100) % 10}`;
 const when = (iso: string) => new Date(iso).toLocaleString("es-MX", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-const loadCur = (): Cur | null => { try { return JSON.parse(localStorage.getItem(CUR_KEY) || "null"); } catch { return null; } };
-const saveCur = (c: Cur | null) => { if (c) localStorage.setItem(CUR_KEY, JSON.stringify(c)); else localStorage.removeItem(CUR_KEY); };
+const ls = { get<T>(k: string, d: T): T { try { const v = localStorage.getItem(k); return v ? (JSON.parse(v) as T) : d; } catch { return d; } }, set(k: string, v: unknown) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch { /* full */ } } };
+const loadCur = (): Cur | null => {
+  const c = ls.get<(Cur & { elapsedMs?: number }) | null>(CUR_KEY, null);
+  if (!c) return null;
+  if (!Array.isArray(c.takes)) c.takes = [{ n: c.take, durMs: c.elapsedMs ?? 0 }]; // saved by the first version of the page
+  if (!Array.isArray(c.peaks)) c.peaks = [];
+  c.mime ||= "audio/mp4";
+  return c;
+};
+const saveCur = (c: Cur | null) => ls.set(CUR_KEY, c ? { ...c, peaks: c.peaks.map((p) => Math.round(p * 99) / 99) } : null);
+const newId = () => { const d = new Date(); const ymd = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, "0")}${String(d.getUTCDate()).padStart(2, "0")}`; const r = new Uint8Array(4); crypto.getRandomValues(r); return `g${ymd}${[...r].map((b) => b.toString(16).padStart(2, "0")).join("")}`; };
 function pickMime(): string {
   if (typeof MediaRecorder === "undefined") return "";
   for (const m of ["audio/mp4", "audio/mp4;codecs=mp4a.40.2", "audio/webm;codecs=opus", "audio/webm"]) if (MediaRecorder.isTypeSupported(m)) return m;
@@ -25,62 +40,121 @@ async function api(path: string, body?: unknown, method = "POST") {
   if (!r.ok) throw Object.assign(new Error(j.error || `Error ${r.status}`), { status: r.status });
   return j;
 }
+const pieceEnd = (p: Piece) => p.t0 + (p.src1 - p.src0);
 
 export default function Recorder() {
   const [mode, setMode] = useState<Mode>("loading");
   const [recs, setRecs] = useState<RecV[]>([]);
   const [msg, setMsg] = useState(""); const [warn, setWarn] = useState("");
   const [pw, setPw] = useState(""); const [title, setTitle] = useState("");
-  const [elapsed, setElapsed] = useState(0); const [level, setLevel] = useState(0);
-  const [pending, setPending] = useState(0); const [online, setOnline] = useState(true);
-  const [orphan, setOrphan] = useState<Cur | null>(null); const [confirmReplace, setConfirmReplace] = useState(false);
+  const [pos, setPos] = useState(0); const [len, setLen] = useState(0);
+  const [pending, setPending] = useState(0); const [waiting, setWaiting] = useState(0); const [online, setOnline] = useState(true);
+  const [orphan, setOrphan] = useState<Cur | null>(null);
+  const [playing, setPlaying] = useState(false);
 
   const cur = useRef<Cur | null>(null);
+  const playhead = useRef(0);
+  const recBase = useRef(0);
+  const liveTake = useRef<TLTake | null>(null);
   const stream = useRef<MediaStream | null>(null);
   const rec = useRef<MediaRecorder | null>(null);
   const takeStart = useRef(0);
   const wake = useRef<WakeLockSentinel | null>(null);
-  const uploading = useRef(false);
+  const pumping = useRef(false); const pumpAgain = useRef(false);
   const audioCtx = useRef<AudioContext | null>(null);
+  const level = useRef(0);
+  const lastPeak = useRef(-1);
   const raf = useRef(0);
   const stopped = useRef<Promise<void> | null>(null);
-  const lastTakeMs = useRef(0);
+  const canvas = useRef<HTMLCanvasElement | null>(null);
+  const player = useRef<HTMLAudioElement | null>(null);
+  const urls = useRef(new Map<string, string>());
+  const playRaf = useRef(0);
+  const drag = useRef<{ x: number; t: number } | null>(null);
+  const puts = useRef(new Set<Promise<unknown>>());
+
+  const syncClock = () => { const c = cur.current; setPos(playhead.current); setLen(c ? compose(c.takes).length : 0); };
 
   const refresh = useCallback(async () => {
-    try { const j = await api("list", undefined, "GET"); setRecs(j.recs); if (mode === "loading" || mode === "login") setMode("idle"); return true; }
-    catch (e) { if ((e as { status?: number }).status === 401) setMode("login"); else setMsg((e as Error).message); return false; }
-  }, [mode]);
+    try {
+      const j = await api("list", undefined, "GET");
+      setRecs(j.recs); ls.set(LIST_KEY, j.recs); ls.set(AUTH_KEY, true); setOnline(true);
+      setMode((m) => (m === "loading" || m === "login" ? "idle" : m)); return true;
+    } catch (e) {
+      if ((e as { status?: number }).status === 401) { ls.set(AUTH_KEY, null); setMode("login"); return false; }
+      // No internet: if this iPad has signed in before, it can still record; everything uploads later.
+      setOnline(false); setRecs(ls.get<RecV[]>(LIST_KEY, []));
+      if (ls.get(AUTH_KEY, false)) { setMode((m) => (m === "loading" ? "idle" : m)); return true; }
+      setMsg("Sin conexión. Entra una vez con internet para poder grabar sin él."); return false;
+    }
+  }, []);
 
-  // Upload queue: oldest chunk first; a failed send stays in IndexedDB and is retried.
-  const pump = useCallback(async () => {
-    if (uploading.current) return; uploading.current = true;
+  // Upload queue: oldest chunk first, then "finish" for recordings whose audio is all up.
+  // Anything that fails stays on the iPad and is tried again later.
+  const pump = useCallback(async (): Promise<void> => {
+    if (pumping.current) { pumpAgain.current = true; return; }
+    pumping.current = true;
+    let retry = false;
     try {
       for (;;) {
-        const all = await allChunks(); setPending(all.length);
-        if (!all.length) break;
-        const c = all[0];
-        try {
-          const r = await fetch(`/api/grabadora/chunk?id=${encodeURIComponent(c.id)}&take=${c.take}&seq=${c.seq}`, { method: "POST", body: c.blob });
-          if (r.ok || r.status === 409) { await delChunk(c.key); setOnline(true); if (r.status === 409) console.warn("chunk rechazado", await r.text()); }
-          else if (r.status === 401) { setMode("login"); break; }
-          else throw new Error(String(r.status));
-        } catch { setOnline(false); await new Promise((r) => setTimeout(r, 4000)); }
+        pumpAgain.current = false;
+        const unsent = await unsentChunks(); const ops = ls.get<Op[]>(OPS_KEY, []);
+        setPending(unsent.length); setWaiting(ops.length);
+        if (unsent.length) {
+          const c = unsent[0];
+          const q = new URLSearchParams({ id: c.id, take: String(c.take), seq: String(c.seq), mime: c.mime || "audio/mp4" });
+          if (c.rt) { q.set("rt", String(c.rt)); q.set("ro", String(Math.round(c.ro ?? 0))); }
+          let r: Response;
+          try { r = await fetch(`/api/grabadora/chunk?${q}`, { method: "POST", body: c.blob }); }
+          catch { setOnline(false); retry = true; break; }
+          if (r.status === 401) { setMode("login"); break; }
+          if (!r.ok && r.status !== 409) { retry = true; break; }
+          if (r.status === 409) console.warn("pedazo rechazado", await r.text());
+          setOnline(true); await putChunk({ ...c, sent: true }); continue;
+        }
+        const op = ops.find(() => true);
+        if (op) {
+          try {
+            if (op.title) await api("title", { id: op.id, title: op.title }).catch((e) => { if ((e as { status?: number }).status !== 404) throw e; });
+            await api("finish", { id: op.id });
+          } catch (e) {
+            const st = (e as { status?: number }).status;
+            if (st === undefined || st >= 500) { setOnline(st !== undefined); retry = true; break; }
+            if (st === 401) { setMode("login"); break; }
+            // 404/409: nothing on the server to finish (no audio ever arrived) — drop it.
+          }
+          ls.set(OPS_KEY, ls.get<Op[]>(OPS_KEY, []).filter((o) => o.id !== op.id));
+          if (cur.current?.id !== op.id) await dropRecording(op.id);
+          setOnline(true); void refresh(); continue;
+        }
+        if (!pumpAgain.current) break;
       }
-    } finally { uploading.current = false; }
-  }, []);
+    } finally { pumping.current = false; }
+    if (retry) setTimeout(() => { void pump(); }, 5000);
+  }, [refresh]);
 
   const lockScreen = useCallback(async () => {
     try { if ("wakeLock" in navigator && !wake.current) { wake.current = await navigator.wakeLock.request("screen"); wake.current.addEventListener("release", () => { wake.current = null; }); } } catch { /* not supported */ }
   }, []);
   const unlockScreen = () => { void wake.current?.release(); wake.current = null; };
 
+  // Mic level -> meter and waveform bars at the playhead.
   const meter = (s: MediaStream) => {
     try {
       audioCtx.current?.close().catch(() => {});
       const ctx = new AudioContext(); audioCtx.current = ctx;
       const an = ctx.createAnalyser(); an.fftSize = 512; ctx.createMediaStreamSource(s).connect(an);
       const buf = new Uint8Array(an.fftSize);
-      const tick = () => { an.getByteTimeDomainData(buf); let p = 0; for (const v of buf) p = Math.max(p, Math.abs(v - 128)); setLevel(p / 128); raf.current = requestAnimationFrame(tick); };
+      const tick = () => {
+        an.getByteTimeDomainData(buf); let p = 0; for (const v of buf) p = Math.max(p, Math.abs(v - 128)); level.current = Math.min(1, (p / 128) * 1.6);
+        const c = cur.current;
+        if (c && rec.current && rec.current.state === "recording") {
+          const i = Math.floor((recBase.current + Date.now() - takeStart.current) / PEAK_MS);
+          while (c.peaks.length < i) c.peaks.push(c.peaks[c.peaks.length - 1] ?? 0);
+          if (i !== lastPeak.current) { c.peaks[i] = level.current; lastPeak.current = i; } else c.peaks[i] = Math.max(c.peaks[i] ?? 0, level.current);
+        }
+        raf.current = requestAnimationFrame(tick);
+      };
       cancelAnimationFrame(raf.current); tick();
     } catch { /* meter is optional */ }
   };
@@ -95,120 +169,168 @@ export default function Recorder() {
   const onMicLost = () => {
     void stopTake().catch(() => {});
     stream.current = null;
-    setWarn("El micrófono se detuvo. Toca «Seguir» para continuar; lo grabado ya está guardado.");
+    setWarn("El micrófono se detuvo. Lo grabado ya está guardado; toca el botón rojo para seguir.");
     setMode((m) => (m === "recording" ? "paused" : m));
   };
 
-  const startTake = async () => {
+  /** Start a take: appended at the end (ref null) or recorded over the timeline from the playhead (ref = that point). */
+  const startTake = async (ref: TakeRef | null) => {
     const c = cur.current!; const s = await getStream();
-    const mime = pickMime();
-    const r = new MediaRecorder(s, { ...(mime ? { mimeType: mime } : {}), audioBitsPerSecond: 96000 });
+    const r = new MediaRecorder(s, { ...(c.mime && MediaRecorder.isTypeSupported(c.mime) ? { mimeType: c.mime } : {}), audioBitsPerSecond: 96000 });
+    const before = compose(c.takes).length;
+    c.take += 1; c.seq = 0;
+    const t: TLTake = { n: c.take, durMs: 0, ref }; c.takes.push(t); liveTake.current = t;
+    recBase.current = ref ? playhead.current : before; playhead.current = recBase.current; lastPeak.current = -1;
     const take = c.take; let seq = 0;
     r.ondataavailable = (ev) => {
       if (!ev.data || !ev.data.size) return;
-      const q = { key: keyOf(c.id, take, seq), id: c.id, take, seq, blob: ev.data }; seq += 1;
+      const q = { key: keyOf(c.id, take, seq), id: c.id, take, seq, blob: ev.data, sent: false, mime: c.mime, ...(ref ? { rt: ref.take, ro: ref.offsetMs } : {}) }; seq += 1;
       c.seq = seq; saveCur(c);
-      void putChunk(q).then(() => pump());
+      const pr = putChunk(q).then(() => pump()).finally(() => puts.current.delete(pr)); puts.current.add(pr);
     };
     stopped.current = new Promise((res) => { r.onstop = () => res(); });
     r.onerror = () => onMicLost();
     rec.current = r; takeStart.current = Date.now();
-    r.start(SLICE_MS); setMode("recording"); setWarn(""); void lockScreen();
+    r.start(SLICE_MS); saveCur(c); setMode("recording"); setWarn(""); void lockScreen();
   };
 
   const stopTake = async () => {
     const r = rec.current;
     if (r && r.state !== "inactive") { r.stop(); await stopped.current; }
-    const wasRecording = !!r; rec.current = null;
-    const c = cur.current; if (!c || !wasRecording) return;
-    lastTakeMs.current = Date.now() - takeStart.current;
-    c.elapsedMs += lastTakeMs.current; saveCur(c); setElapsed(c.elapsedMs);
-    await api("end-take", { id: c.id, take: c.take }).catch(() => {});
+    rec.current = null;
+    const c = cur.current, t = liveTake.current; liveTake.current = null;
+    if (!c || !t || !r) return;
+    t.durMs = Date.now() - takeStart.current;
+    playhead.current = recBase.current + t.durMs;
+    saveCur(c); syncClock();
+    api("end-take", { id: c.id, take: t.n }).catch(() => {});
   };
 
-  // Buttons
+  // ---- playback (from the chunks kept on the iPad) ----
+  const takeUrl = async (n: number): Promise<string | null> => {
+    const c = cur.current; if (!c) return null;
+    const k = `${c.id}:${n}`; const have = urls.current.get(k); if (have) return have;
+    const parts = (await chunksOf(c.id)).filter((q) => q.take === n).sort((a, b) => a.seq - b.seq);
+    if (!parts.length) return null;
+    const u = URL.createObjectURL(new Blob(parts.map((p) => p.blob), { type: c.mime.split(";")[0] || "audio/mp4" }));
+    urls.current.set(k, u); return u;
+  };
+  const freeUrls = () => { for (const u of urls.current.values()) URL.revokeObjectURL(u); urls.current.clear(); };
+  const stopPlay = () => { cancelAnimationFrame(playRaf.current); player.current?.pause(); setPlaying(false); };
+  const playPiece = async (p: Piece) => {
+    const u = await takeUrl(p.take);
+    if (!u) { stopPlay(); setMsg("Esa parte ya no está en este iPad, no la puedo reproducir."); return; }
+    const a = (player.current ??= new Audio());
+    if (a.src !== u) {
+      a.src = u;
+      await new Promise<void>((res) => { const done = () => { a.removeEventListener("loadedmetadata", done); res(); }; a.addEventListener("loadedmetadata", done); a.load(); setTimeout(done, 3000); });
+    }
+    a.currentTime = (p.src0 + Math.max(0, playhead.current - p.t0)) / 1000;
+    try { await a.play(); } catch { stopPlay(); return; }
+    const step = () => {
+      const ms = a.currentTime * 1000;
+      if (ms >= p.src1 - 20 || a.ended) {
+        const c = cur.current; const next = c ? pieceAt(compose(c.takes).pieces, pieceEnd(p)) : null;
+        playhead.current = pieceEnd(p);
+        if (next) { void playPiece(next); return; }
+        stopPlay(); syncClock(); return;
+      }
+      playhead.current = p.t0 + (ms - p.src0); setPos(playhead.current);
+      playRaf.current = requestAnimationFrame(step);
+    };
+    setPlaying(true); playRaf.current = requestAnimationFrame(step);
+  };
+  const onPlay = async () => {
+    const c = cur.current; if (!c) return;
+    if (playing) { stopPlay(); syncClock(); return; }
+    const { pieces, length } = compose(c.takes);
+    if (playhead.current >= length - 100) playhead.current = 0;
+    const p = pieceAt(pieces, playhead.current); if (p) await playPiece(p);
+  };
+  const seek = (t: number) => { const c = cur.current; if (!c) return; playhead.current = Math.max(0, Math.min(compose(c.takes).length, t)); setPos(playhead.current); };
+
+  // ---- buttons ----
   const onRecord = async () => {
     setMsg("");
     try {
-      if (!pickMime() && typeof MediaRecorder === "undefined") throw new Error("Este navegador no puede grabar. Usa Safari actualizado.");
+      if (typeof MediaRecorder === "undefined") throw new Error("Este navegador no puede grabar. Usa Safari actualizado.");
       await getStream();
-      const j = await api("start", { mime: pickMime() || "audio/mp4", title });
-      cur.current = { id: j.rec.id, take: 1, seq: 0, startedAt: new Date().toISOString(), elapsedMs: 0 }; saveCur(cur.current);
-      setElapsed(0); await startTake();
+      cur.current = { id: newId(), mime: pickMime() || "audio/mp4", take: 0, seq: 0, startedAt: new Date().toISOString(), takes: [], peaks: [] };
+      playhead.current = 0; saveCur(cur.current); syncClock();
+      api("start", { id: cur.current.id, mime: cur.current.mime, title }).catch(() => { /* offline: the first chunk creates it */ });
+      await startTake(null);
     } catch (e) { setMsg((e as Error).name === "NotAllowedError" ? "Permite el micrófono para ofirsegal.app en los ajustes del iPad." : (e as Error).message); }
   };
   const onPause = async () => { await stopTake(); setMode("paused"); unlockScreen(); };
-  const onResume = async () => {
+  /** Voice Memos behaviour: at the end it continues; anywhere earlier it records over what follows. */
+  const onContinue = async () => {
     const c = cur.current; if (!c) return;
-    try { c.take += 1; c.seq = 0; saveCur(c); await startTake(); } catch (e) { setMsg((e as Error).message); }
-  };
-  const onReplace = async () => {
-    const c = cur.current; if (!c) return;
-    if (!confirmReplace) { setConfirmReplace(true); setTimeout(() => setConfirmReplace(false), 5000); return; }
-    setConfirmReplace(false);
-    const last = c.take;
-    // drop what is still queued for that take, then tell the server to leave it out
-    for (const q of await allChunks()) if (q.id === c.id && q.take === last) await delChunk(q.key);
-    try {
-      const j = await api("discard-take", { id: c.id, take: last });
-      const kept = (j.rec.takes as TakeV[]).filter((t) => !t.discarded);
-      c.elapsedMs = Math.max(0, c.elapsedMs - lastTakeMs.current); setElapsed(c.elapsedMs);
-      c.take += 1; c.seq = 0; saveCur(c);
-      setMsg(kept.length ? "Último tramo borrado. Grabando de nuevo." : "Tramo borrado. Grabando de nuevo.");
-      await startTake();
-    } catch (e) { setMsg((e as Error).message); }
+    stopPlay(); setMsg("");
+    const { pieces, length } = compose(c.takes);
+    const ref = playhead.current < length - 150 ? locate(pieces, playhead.current) : null;
+    try { await startTake(ref); } catch (e) { setMsg((e as Error).message); }
   };
 
   const onFinish = async () => {
     const c = cur.current; if (!c) return;
-    setMode("finishing");
+    stopPlay();
     if (rec.current) await stopTake();
     unlockScreen();
-    // wait for the queue (up to 2 min) before telling the server
-    const t0 = Date.now();
-    for (;;) { await pump(); const left = (await allChunks()).filter((q) => q.id === c.id).length; if (!left || Date.now() - t0 > 120_000) break; await new Promise((r) => setTimeout(r, 2000)); }
-    const left = (await allChunks()).filter((q) => q.id === c.id).length;
-    if (left) { setMsg(`Faltan ${left} pedazos por subir. Revisa el internet y toca Terminar otra vez.`); setMode("paused"); return; }
-    try {
-      if (title.trim()) await api("title", { id: c.id, title });
-      await api("finish", { id: c.id });
-      stream.current?.getTracks().forEach((t) => t.stop()); stream.current = null; cancelAnimationFrame(raf.current); setLevel(0);
-      cur.current = null; saveCur(null); setTitle(""); setElapsed(0);
-      setMsg("Listo. El audio se está procesando y Claude lo clasificará."); setMode("idle"); void refresh();
-    } catch (e) { setMsg((e as Error).message); setMode("paused"); }
+    await Promise.allSettled([...puts.current]); // the last piece must be on the iPad before "finish" is queued
+    if (!c.takes.some((t) => t.durMs > 0)) { setMsg("No hay nada grabado."); return; }
+    ls.set(OPS_KEY, [...ls.get<Op[]>(OPS_KEY, []).filter((o) => o.id !== c.id), { id: c.id, title: title.trim() || undefined }]);
+    stream.current?.getTracks().forEach((t) => t.stop()); stream.current = null; cancelAnimationFrame(raf.current);
+    cur.current = null; saveCur(null); freeUrls(); setTitle(""); playhead.current = 0; syncClock();
+    setMode("idle");
+    setMsg(navigator.onLine ? "Guardada. Se termina de subir y Claude la clasificará." : "Guardada en el iPad. Sin internet: se sube sola cuando vuelva la conexión (abre la grabadora con internet).");
+    void pump();
   };
 
-  const continueOrphan = async () => { if (!orphan) return; cur.current = { ...orphan, take: orphan.take + 1, seq: 0 }; saveCur(cur.current); setElapsed(orphan.elapsedMs); setOrphan(null); try { await startTake(); } catch (e) { setMsg((e as Error).message); setMode("paused"); } };
+  const continueOrphan = async () => {
+    if (!orphan) return; cur.current = orphan; setOrphan(null);
+    playhead.current = compose(orphan.takes).length; syncClock(); setMode("paused");
+  };
   const finishOrphan = async () => { if (!orphan) return; cur.current = orphan; setOrphan(null); await onFinish(); };
-  const discardOrphan = async () => { if (!orphan) return; for (const q of await allChunks()) if (q.id === orphan.id) await delChunk(q.key); await api("delete", { id: orphan.id }).catch(() => {}); saveCur(null); setOrphan(null); void refresh(); };
+  const discardOrphan = async () => {
+    if (!orphan) return;
+    await dropRecording(orphan.id); api("delete", { id: orphan.id }).catch(() => {});
+    saveCur(null); setOrphan(null); void pump(); void refresh();
+  };
 
   const login = async (e: React.FormEvent) => {
     e.preventDefault();
-    try { await api("login", { password: pw }); setPw(""); setMsg(""); setMode("idle"); void refresh(); } catch (er) { setMsg((er as Error).message); }
+    try { await api("login", { password: pw }); ls.set(AUTH_KEY, true); setPw(""); setMsg(""); setMode("idle"); void refresh(); void pump(); } catch (er) { setMsg((er as Error).message); }
   };
 
-  // Start-up: list, resume the upload queue, detect an unfinished recording.
+  // Start-up: offline support, list, resume uploads, detect an unfinished recording.
   useEffect(() => {
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/grabadora/sw.js", { scope: "/grabadora" }).catch(() => {});
     void (async () => {
       const ok = await refresh(); if (!ok) return;
       void pump();
       const c = loadCur();
       if (c) {
-        const j = await api(`get?id=${encodeURIComponent(c.id)}`, undefined, "GET").catch(() => null);
-        if (j && j.rec.status === "grabando") setOrphan(c); else saveCur(null);
+        const j = await api(`get?id=${encodeURIComponent(c.id)}`, undefined, "GET").catch((e) => ((e as { status?: number }).status === 404 ? { rec: null } : null));
+        const queued = ls.get<Op[]>(OPS_KEY, []).some((o) => o.id === c.id);
+        if (queued || (j && j.rec && j.rec.status !== "grabando")) saveCur(null);
+        else if (c.takes.some((t) => t.durMs > 0)) setOrphan(c);
+        else saveCur(null);
       }
     })();
-    const on = () => { setOnline(true); void pump(); }; const off = () => setOnline(false);
+    const on = () => { setOnline(true); void pump(); void refresh(); }; const off = () => setOnline(false);
     window.addEventListener("online", on); window.addEventListener("offline", off);
-    const iv = setInterval(() => { void refresh(); }, 15000);
+    const iv = setInterval(() => { void refresh(); void pump(); }, 20000);
     return () => { window.removeEventListener("online", on); window.removeEventListener("offline", off); clearInterval(iv); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Clock + checks when the app comes back to the front.
+  // Clock while recording + checks when the app comes back to the front.
   useEffect(() => {
     if (mode !== "recording") return;
-    const iv = setInterval(() => setElapsed((cur.current?.elapsedMs ?? 0) + Date.now() - takeStart.current), 500);
+    const iv = setInterval(() => {
+      const t = liveTake.current; if (!t) return;
+      t.durMs = Date.now() - takeStart.current; playhead.current = recBase.current + t.durMs; syncClock();
+    }, 200);
     const vis = () => {
       if (document.visibilityState !== "visible") return;
       void lockScreen(); void pump();
@@ -219,13 +341,51 @@ export default function Recorder() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode]);
 
-  const active = mode === "recording" || mode === "paused" || mode === "finishing";
+  // Waveform: bars scroll past a fixed line in the middle, like Voice Memos.
+  const active = mode === "recording" || mode === "paused";
+  useEffect(() => {
+    if (!active) return;
+    let id = 0;
+    const draw = () => {
+      const cv = canvas.current; const c = cur.current;
+      if (cv && c) {
+        const dpr = window.devicePixelRatio || 1; const w = cv.clientWidth, h = cv.clientHeight;
+        if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+        const g = cv.getContext("2d")!; g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+        const css = getComputedStyle(cv); const ink = css.getPropertyValue("--wave").trim() || "#15223f"; const dim = css.getPropertyValue("--wave-dim").trim() || "#9aa0ad"; const red = "#c0392b";
+        const mid = w / 2, ph = playhead.current, length = compose(c.takes).length, base = h - 18, top = 6, amp = base - top;
+        // time marks every 5 s
+        g.fillStyle = dim; g.font = "11px system-ui"; g.textAlign = "center";
+        const first = Math.ceil((ph - (mid / PX_PER_PEAK) * PEAK_MS) / 5000) * 5000;
+        for (let t = Math.max(0, first); t <= ph + (mid / PX_PER_PEAK) * PEAK_MS; t += 5000) {
+          const x = mid + ((t - ph) / PEAK_MS) * PX_PER_PEAK; g.fillRect(x, base + 2, 1, 4); g.fillText(fmt(t), x, h - 2);
+        }
+        const i0 = Math.max(0, Math.floor((ph - (mid / PX_PER_PEAK) * PEAK_MS) / PEAK_MS)), i1 = Math.min(Math.ceil(length / PEAK_MS), Math.ceil((ph + (mid / PX_PER_PEAK) * PEAK_MS) / PEAK_MS));
+        for (let i = i0; i < i1; i++) {
+          const x = mid + ((i * PEAK_MS - ph) / PEAK_MS) * PX_PER_PEAK; const v = Math.max(0.03, c.peaks[i] ?? 0.03);
+          const bh = v * amp; g.fillStyle = i * PEAK_MS < ph ? ink : dim; g.fillRect(x, top + (amp - bh) / 2, PX_PER_PEAK - 1, bh);
+        }
+        g.fillStyle = red; g.fillRect(mid - 1, 0, 2, base); g.beginPath(); g.arc(mid, 3, 4, 0, Math.PI * 2); g.fill();
+      }
+      id = requestAnimationFrame(draw);
+    };
+    draw();
+    return () => cancelAnimationFrame(id);
+  }, [active]);
+
+  const onDown = (e: React.PointerEvent) => { if (mode !== "paused") return; stopPlay(); drag.current = { x: e.clientX, t: playhead.current }; (e.target as Element).setPointerCapture(e.pointerId); };
+  const onMove = (e: React.PointerEvent) => { const d = drag.current; if (!d) return; seek(d.t - ((e.clientX - d.x) / PX_PER_PEAK) * PEAK_MS); };
+  const onUp = () => { drag.current = null; syncClock(); };
+
+  const atEnd = pos >= len - 150;
   return (
     <div className="grab">
       <style>{CSS}</style>
       <header className="grab-top">
         <span className="grab-brand">Grabadora</span>
-        <span className={`grab-net ${online ? "" : "off"}`}>{online ? (pending ? `Subiendo ${pending}…` : "Todo guardado") : `Sin internet · ${pending} en espera`}</span>
+        <span className={`grab-net ${online ? "" : "off"}`}>
+          {!online ? `Sin internet · ${pending + waiting ? "se sube al volver" : "grabando en el iPad"}` : pending ? `Subiendo ${pending}…` : waiting ? "Terminando de subir…" : "Todo guardado"}
+        </span>
       </header>
 
       {mode === "loading" && <p className="grab-muted">Cargando…</p>}
@@ -242,9 +402,9 @@ export default function Recorder() {
       {mode !== "loading" && mode !== "login" && (<>
         {orphan && !active && (
           <div className="grab-card grab-warn">
-            <b>Hay una grabación sin terminar</b> ({fmt(orphan.elapsedMs)}, empezó {when(orphan.startedAt)}).
+            <b>Hay una grabación sin terminar</b> ({fmt(compose(orphan.takes).length)}, empezó {when(orphan.startedAt)}).
             <div className="grab-row">
-              <button className="grab-btn primary" onClick={continueOrphan}>Seguir grabando</button>
+              <button className="grab-btn primary" onClick={continueOrphan}>Abrir y seguir</button>
               <button className="grab-btn" onClick={finishOrphan}>Terminar</button>
               <button className="grab-btn danger" onClick={discardOrphan}>Descartar</button>
             </div>
@@ -252,38 +412,47 @@ export default function Recorder() {
         )}
 
         <section className="grab-main">
-          <div className={`grab-clock ${mode === "recording" ? "on" : ""}`}>{fmt(elapsed)}</div>
-          <div className="grab-meter" aria-hidden><i style={{ width: `${Math.min(100, level * 160)}%` }} /></div>
-          <div className="grab-state">{mode === "recording" ? "Grabando" : mode === "paused" ? "En pausa" : mode === "finishing" ? "Guardando…" : "Lista para grabar"}</div>
-          {warn && <p className="grab-alert" role="alert">{warn}</p>}
-
           {!active && (<>
+            <div className="grab-clock">00:00</div>
+            <div className="grab-state">Lista para grabar</div>
             <input className="grab-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Título (opcional)" aria-label="Título" />
             <button className="grab-rec" onClick={onRecord} aria-label="Grabar"><span /></button>
           </>)}
 
-          {mode === "recording" && (
-            <div className="grab-row big">
-              <button className="grab-btn" onClick={onPause}>Pausar</button>
-              <button className="grab-btn primary" onClick={onFinish}>Terminar</button>
-            </div>
-          )}
-          {mode === "paused" && (<>
-            <div className="grab-row big">
-              <button className="grab-btn primary" onClick={onResume}>{warn ? "Seguir" : "Reanudar"}</button>
-              <button className="grab-btn" onClick={onFinish}>Terminar</button>
+          {active && (<>
+            <div className={`grab-clock ${mode === "recording" ? "on" : ""}`}>{fmtTenths(pos)}</div>
+            <div className="grab-state">{mode === "recording" ? (liveTake.current?.ref ? "Reemplazando" : "Grabando") : playing ? "Reproduciendo" : `En pausa · dura ${fmt(len)}`}</div>
+            <canvas ref={canvas} className={`grab-wave ${mode === "paused" ? "scrub" : ""}`} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
+              aria-label="Línea de la grabación: desliza para ir a otro punto" />
+            {mode === "paused" && <p className="grab-hint">Desliza la onda para ir a cualquier punto.</p>}
+            {warn && <p className="grab-alert" role="alert">{warn}</p>}
+
+            {mode === "paused" && (
+              <div className="grab-row">
+                <button className="grab-btn" onClick={() => { stopPlay(); seek(playhead.current - 15000); }} aria-label="Atrás 15 segundos">−15 s</button>
+                <button className="grab-btn" onClick={onPlay}>{playing ? "Detener" : "▶ Escuchar"}</button>
+                <button className="grab-btn" onClick={() => { stopPlay(); seek(playhead.current + 15000); }} aria-label="Adelante 15 segundos">+15 s</button>
+              </div>
+            )}
+
+            <div className="grab-controls">
+              {mode === "recording"
+                ? <button className="grab-big pause" onClick={onPause} aria-label="Pausar"><span /></button>
+                : <button className="grab-big" onClick={onContinue} aria-label={atEnd ? "Reanudar" : "Reemplazar"}><span /></button>}
+              <div className="grab-biglabel">{mode === "recording" ? "Pausar" : atEnd ? "Reanudar" : "Reemplazar"}</div>
             </div>
             <div className="grab-row">
-              <button className={`grab-btn ${confirmReplace ? "danger" : ""}`} onClick={onReplace}>{confirmReplace ? "Toca otra vez para borrar el último tramo" : "Reemplazar último tramo"}</button>
+              <button className="grab-btn primary wide" onClick={onFinish}>Terminar</button>
             </div>
-            <input className="grab-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Título (opcional)" aria-label="Título" />
+            {mode === "paused" && <input className="grab-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Título (opcional)" aria-label="Título" />}
           </>)}
           {msg && <p className="grab-msg" role="status">{msg}</p>}
         </section>
 
         <section className="grab-list">
           <h2>Grabaciones</h2>
-          {!recs.length && <p className="grab-muted">Todavía no hay grabaciones.</p>}
+          {waiting > 0 && <div className="grab-card grab-warn">{waiting === 1 ? "1 grabación guardada en el iPad" : `${waiting} grabaciones guardadas en el iPad`}, esperando subir.</div>}
+          {!recs.length && !waiting && <p className="grab-muted">Todavía no hay grabaciones.</p>}
           {recs.map((r) => (
             <div key={r.id} className="grab-card">
               <div className="grab-row spread">
@@ -304,24 +473,30 @@ export default function Recorder() {
 }
 
 const CSS = `
-.grab{position:fixed;inset:0;z-index:1000;overflow-y:auto;background:var(--bg,#f5efe0);color:var(--text,#232a3b);font-family:var(--font-ui,system-ui);padding:calc(env(safe-area-inset-top) + 12px) 16px calc(env(safe-area-inset-bottom) + 40px)}
+.grab{position:fixed;inset:0;z-index:1000;overflow-y:auto;background:var(--bg,#f5efe0);color:var(--text,#232a3b);font-family:var(--font-ui,system-ui);padding:calc(env(safe-area-inset-top) + 12px) 16px calc(env(safe-area-inset-bottom) + 40px);--wave:var(--ink,#15223f);--wave-dim:#a7abb6}
 .grab-top{display:flex;justify-content:space-between;align-items:center;max-width:720px;margin:0 auto 8px}
 .grab-brand{font-family:var(--font-display,Georgia);font-size:1.6rem;font-weight:700;color:var(--ink,#15223f)}
 .grab-net{font-size:.85rem;color:var(--muted,#5c5f6b)}.grab-net.off{color:var(--danger,#8e2f2f);font-weight:600}
-.grab-main{max-width:720px;margin:0 auto;text-align:center;padding:24px 0 8px}
-.grab-clock{font-size:clamp(3.5rem,14vw,6rem);font-variant-numeric:tabular-nums;font-weight:300;color:var(--ink,#15223f)}
+.grab-main{max-width:720px;margin:0 auto;text-align:center;padding:20px 0 8px}
+.grab-clock{font-size:clamp(3rem,12vw,5rem);font-variant-numeric:tabular-nums;font-weight:300;color:var(--ink,#15223f)}
 .grab-clock.on{color:var(--danger,#8e2f2f)}
-.grab-meter{height:8px;background:var(--line,#ddd);border-radius:99px;overflow:hidden;max-width:360px;margin:8px auto 6px}
-.grab-meter i{display:block;height:100%;background:var(--gold,#a98532);transition:width .08s}
-.grab-state{color:var(--muted,#5c5f6b);margin-bottom:18px}
+.grab-state{color:var(--muted,#5c5f6b);margin-bottom:12px}
+.grab-wave{display:block;width:100%;height:150px;margin:6px 0 2px;touch-action:none;border-top:1px solid var(--line,#ddd);border-bottom:1px solid var(--line,#ddd)}
+.grab-wave.scrub{cursor:grab}
+.grab-hint{font-size:.82rem;color:var(--muted,#5c5f6b);margin:4px 0 6px}
 .grab-rec{width:120px;height:120px;border-radius:50%;border:6px solid var(--ink,#15223f);background:transparent;display:grid;place-items:center;margin:18px auto;cursor:pointer}
 .grab-rec span{width:78px;height:78px;border-radius:50%;background:#c0392b;display:block}
 .grab-rec:active span{transform:scale(.94)}
+.grab-controls{margin:14px auto 4px;display:grid;justify-items:center;gap:6px}
+.grab-big{width:96px;height:96px;border-radius:50%;border:5px solid var(--ink,#15223f);background:transparent;display:grid;place-items:center;cursor:pointer}
+.grab-big span{width:62px;height:62px;border-radius:50%;background:#c0392b;display:block;transition:all .15s}
+.grab-big.pause span{width:38px;height:38px;border-radius:8px}
+.grab-biglabel{font-weight:600;color:var(--ink,#15223f)}
 .grab-row{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin:10px 0}
-.grab-row.big .grab-btn{min-width:150px;padding:18px 22px;font-size:1.15rem}
 .grab-row.spread{justify-content:space-between;margin:0 0 4px}
 .grab-btn{border:1px solid var(--line-strong,#bbb);background:var(--surface,#fff);color:var(--ink,#15223f);border-radius:12px;padding:12px 16px;font-size:1rem;cursor:pointer}
 .grab-btn.primary{background:var(--ink,#15223f);color:var(--on-ink,#fff);border-color:var(--ink,#15223f)}
+.grab-btn.wide{min-width:200px;padding:15px 22px;font-size:1.1rem}
 .grab-btn.danger{background:var(--danger,#8e2f2f);color:#fff;border-color:var(--danger,#8e2f2f)}
 .grab-title{display:block;width:100%;max-width:420px;margin:10px auto;padding:12px;border-radius:10px;border:1px solid var(--line-strong,#bbb);background:var(--surface,#fff);color:var(--text,#222);font-size:1rem}
 .grab-alert{background:var(--gold-soft,#f3e7c8);border:1px solid var(--gold-line,#d8c08a);border-radius:10px;padding:12px;max-width:520px;margin:10px auto;font-weight:600}

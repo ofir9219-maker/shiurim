@@ -5,9 +5,10 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { STORAGE_DIR, readJson, writeJson } from "../storage";
+import type { TakeRef } from "./timeline";
 
 export type RecStatus = "grabando" | "subiendo" | "transcribiendo" | "lista" | "error" | "procesada";
-export type Take = { n: number; startedAt: string; endedAt?: string; chunks: number; bytes: number; discarded?: boolean };
+export type Take = { n: number; startedAt: string; endedAt?: string; chunks: number; bytes: number; discarded?: boolean; ref?: TakeRef };
 export type Rec = {
   id: string; title?: string; createdAt: string; endedAt?: string; mime: string; ext: string;
   status: RecStatus; takes: Take[]; durationMs?: number; r2Key?: string; audioUrl?: string; sizeBytes?: number;
@@ -41,22 +42,23 @@ export function listRecs(): Rec[] {
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-export function createRec(mime: string, title?: string): Rec {
+export function createRec(mime: string, title?: string, id?: string): Rec {
+  if (id !== undefined) { if (!validId(id)) throw new Error("id inválido"); const old = getRec(id); if (old) return old; }
   const ext = /mp4|m4a|aac/i.test(mime) ? ".m4a" : /ogg/i.test(mime) ? ".ogg" : ".webm";
   const now = new Date().toISOString();
-  const r: Rec = { id: newId(), title: title?.trim().slice(0, 200) || undefined, createdAt: now, mime: mime.slice(0, 80), ext, status: "grabando", takes: [], attempts: 0, updatedAt: now };
+  const r: Rec = { id: id ?? newId(), title: title?.trim().slice(0, 200) || undefined, createdAt: now, mime: mime.slice(0, 80), ext, status: "grabando", takes: [], attempts: 0, updatedAt: now };
   return saveRec(r);
 }
 
 const MAX_CHUNK = 8 * 1024 * 1024;
 /** Store chunk <seq> of take <n>. Idempotent: re-sending the same seq overwrites it (client retries after a lost response). */
-export function addChunk(id: string, n: number, seq: number, buf: Buffer): Rec {
+export function addChunk(id: string, n: number, seq: number, buf: Buffer, ref?: TakeRef): Rec {
   const r = getRec(id); if (!r) throw new Error("grabación no encontrada");
   if (r.status !== "grabando") throw new Error("la grabación ya terminó");
   if (!Number.isInteger(n) || n < 1 || n > 500 || !Number.isInteger(seq) || seq < 0 || seq > 100000) throw new Error("tramo inválido");
   if (!buf.length || buf.length > MAX_CHUNK) throw new Error("pedazo vacío o demasiado grande");
   let t = r.takes.find((x) => x.n === n);
-  if (!t) { t = { n, startedAt: new Date().toISOString(), chunks: 0, bytes: 0 }; r.takes.push(t); r.takes.sort((a, b) => a.n - b.n); }
+  if (!t) { t = { n, startedAt: new Date().toISOString(), chunks: 0, bytes: 0, ...(ref ? { ref } : {}) }; r.takes.push(t); r.takes.sort((a, b) => a.n - b.n); }
   if (t.discarded) throw new Error("ese tramo fue reemplazado");
   const f = path.join(takeDir(id, n), `${String(seq).padStart(6, "0")}.part`);
   fs.mkdirSync(path.dirname(f), { recursive: true });
