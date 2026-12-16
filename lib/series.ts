@@ -1,4 +1,4 @@
-// Public view of the published collections (series): home grid, /c/[slug], and the collection filter of search / chat / champiñones.
+// Public view of the published collections (series): home grid, /c/[slug], and the collection filter of search / chat.
 import { getDb } from "./db";
 import { listCollections } from "./center/collections";
 

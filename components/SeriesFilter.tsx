@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 export type SeriesInfo = { slug: string; title: string; count: number };
 const KEY = "shiurim:series";
 
-/** Collection filter shared by search, chat and champiñones. Empty selection = all published series. */
+/** Collection filter shared by search and chat. Empty selection = all published series. */
 export function useSeries(initial?: string[]) {
   const [series, setSeries] = useState<SeriesInfo[]>([]);
   const [selected, setSel] = useState<string[]>(initial ?? []);

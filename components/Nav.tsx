@@ -8,7 +8,6 @@ const items = [
   { href: "/", label: "Clases" },
   { href: "/maamarim", label: "Maamarim" },
   { href: "/preguntar", label: "Preguntar" },
-  { href: "/champinones", label: "Champiñones" },
 ];
 
 function ThemeToggle() {
