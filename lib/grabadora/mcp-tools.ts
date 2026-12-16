@@ -1,6 +1,7 @@
 // Grabadora tools on the site's MCP connector: Claude Duet reads the inbox, decides the folder and files the audio.
 import { listChildren, isFolder, FOLDER_ID } from "../ingest/drive";
 import { getCenter, listCollections } from "../center/collections";
+import { isTranscriptsFolder } from "../center/transcripts-folder";
 import { getRec, getTranscript, listRecs, patchRec, fmtMs, type Rec } from "./store";
 import { audioToDrive, folderInfo } from "./drive";
 import { processRec } from "./process";
@@ -83,13 +84,13 @@ export async function callGrabadoraTool(name: string, args: Record<string, unkno
     case "grabadora_carpetas": {
       const pid = typeof args.carpeta_id === "string" && args.carpeta_id ? args.carpeta_id : "";
       if (pid) {
-        const kids = (await listChildren(pid)).filter(isFolder);
+        const kids = (await listChildren(pid)).filter((f) => isFolder(f) && !isTranscriptsFolder(f));
         return text(kids.length ? kids.map((f) => `${f.name}  id=${f.id}`).join("\n") : "Esa carpeta no tiene subcarpetas.");
       }
       const series = listCollections().map((c) => `serie: ${c.name}  id=${c.folderId}${c.published ? " (publicada)" : ""}`);
       const root = getCenter().rootFolderId || null;
       let rootKids: string[] = [];
-      if (root) rootKids = (await listChildren(root)).filter(isFolder).map((f) => `raíz/${f.name}  id=${f.id}`);
+      if (root) rootKids = (await listChildren(root)).filter((f) => isFolder(f) && !isTranscriptsFolder(f)).map((f) => `raíz/${f.name}  id=${f.id}`);
       return text([...series, ...(root ? [`carpeta raíz: ${getCenter().rootName ?? ""} id=${root}`] : [`carpeta principal: id=${FOLDER_ID()}`]), ...rootKids].join("\n") || "No hay carpetas configuradas.");
     }
     case "grabadora_guardar_en_drive": {

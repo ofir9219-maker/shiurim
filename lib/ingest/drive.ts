@@ -148,3 +148,19 @@ export async function readTextFile(id: string): Promise<string> {
   if (!r.ok) throw new HttpError(r.status, `drive read ${id}: HTTP ${r.status}`);
   return r.text();
 }
+/** Move a file to another folder (same id, so links and stored ids keep working). */
+export async function moveFile(id: string, toFolderId: string, fromFolderId?: string): Promise<void> {
+  const from = fromFolderId ?? ((await getMeta(id)).parents ?? []).join(",");
+  const q = new URLSearchParams({ addParents: toFolderId, ...(from ? { removeParents: from } : {}), supportsAllDrives: "true", fields: "id,parents" });
+  await okJson(await gfetch(`${API}/files/${encodeURIComponent(id)}?${q}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: "{}" }), "drive move");
+}
+/** Id of the subfolder `name` inside `parentId`, created when missing. */
+export async function ensureChildFolder(parentId: string, name: string): Promise<string> {
+  const q = new URLSearchParams({ q: `'${parentId}' in parents and name='${esc(name)}' and mimeType='${FOLDER_MIME}' and trashed=false`, fields: "files(id)", supportsAllDrives: "true", includeItemsFromAllDrives: "true" });
+  const ex = await okJson<{ files: { id: string }[] }>(await gfetch(`${API}/files?${q}`), "drive find folder");
+  if (ex.files.length) return ex.files[0].id;
+  const j = await okJson<{ id: string }>(await gfetch(`${API}/files?supportsAllDrives=true&fields=id`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, mimeType: FOLDER_MIME, parents: [parentId] }),
+  }), "drive create folder");
+  return j.id;
+}

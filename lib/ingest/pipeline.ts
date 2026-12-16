@@ -11,6 +11,8 @@ import { falTranscribe } from "./fal";
 import { modelInfo } from "../center/fal-models";
 import { buildTranscriptJson, baseOf, safeName } from "../center/outputs";
 import { legacyCfg, invalidateChildren } from "../center/jobs";
+import { usesTranscriptsFolder } from "../center/transcripts";
+import { TRANSCRIPTS_FOLDER, isTranscriptsFolder } from "../center/transcripts-folder";
 import { cleanOriginal, dateOf, seriesKind } from "../center/templates";
 import { logRename } from "../center/rename-log";
 import type { JobCfg } from "./state";
@@ -168,7 +170,7 @@ async function stepPolish(c: Ctx, it: Item) {
   addLog(it, `título: ${r.meta.newName}${r.meta.needsReview ? " (needsReview: >20% [inaudible])" : ""}`);
 }
 
-/** Writes <name>.md and <name>.json next to the audio in Drive (same base name), renaming the audio when the collection renames. */
+/** Writes <name>.md and <name>.json next to the audio in Drive (the .md in "transcripciones" in Berajot and Likute) (same base name), renaming the audio when the collection renames. */
 async function stepRename(c: Ctx, it: Item) {
   const cfg = cfgOf(it);
   const pol = readJson<{ title: string; newName: string; raw?: boolean; daf: { daf: string; amud: string }[]; summary: string; tags: string[]; segments: Seg[] } | null>(dataPath("polished", `${it.id}.json`), null);
@@ -193,20 +195,29 @@ async function stepRename(c: Ctx, it: Item) {
   if (meta.name !== newName) { await drive.renameFile(it.id, newName); addLog(it, `audio renombrado: ${meta.name} → ${newName}`); rl(it.id, "audio", meta.name, newName); }
   invalidateChildren(folder);
   // md + json: reuse same-name companions (e.g. a Plaud .md, or the files of a previous run), renaming them with the audio; content is always replaced
+  // series with a "transcripciones" subfolder (Berajot, Likute): the .md lives there (an old one next to the audio is moved in); the .json stays next to the audio
   const files = await drive.listChildren(folder);
+  let subId = files.find(isTranscriptsFolder)?.id;
+  const subFiles = subId ? await drive.listChildren(subId) : [];
+  const useSub = await usesTranscriptsFolder(folder);
+  const ensureSub = async () => (subId ??= await drive.ensureChildFolder(folder, TRANSCRIPTS_FOLDER));
   const n1 = (n: string) => n.normalize("NFC").trim();
   const companion = async (ext: "md" | "json", content: string, mime: string, prevId?: string) => {
     const want = `${base}.${ext}`;
-    const old = files.find((f) => f.name === want) ?? files.find((f) => f.id === prevId) ?? files.find((f) => new RegExp(`\\.${ext}$`, "i").test(f.name) && !/\.ai(\.|$)/i.test(f.name) && [curBase, oldBase].some((b) => n1(baseOf(f.name)) === n1(b)));
+    const inSub = ext === "md" && useSub;
+    const pool = [...files.map((f) => ({ f, where: folder })), ...(ext === "md" ? subFiles.map((f) => ({ f, where: subId! })) : [])];
+    const pick = (ok: (f: drive.DriveFile) => boolean) => pool.find((x) => !drive.isFolder(x.f) && ok(x.f));
+    const old = pick((f) => f.name === want) ?? pick((f) => f.id === prevId) ?? pick((f) => new RegExp(`\\.${ext}$`, "i").test(f.name) && !/\.ai(\.|$)/i.test(f.name) && [curBase, oldBase].some((b) => n1(baseOf(f.name)) === n1(b)));
     if (old) {
-      if (old.name !== want) { await drive.renameFile(old.id, want); rl(old.id, ext, old.name, want); }
-      await drive.updateTextFile(old.id, content, mime); addLog(it, `${want} actualizado en Drive`); return old.id;
+      if (old.f.name !== want) { await drive.renameFile(old.f.id, want); rl(old.f.id, ext, old.f.name, want); }
+      if (inSub && old.where === folder) { await drive.moveFile(old.f.id, await ensureSub(), folder); addLog(it, `${want} movido a «${TRANSCRIPTS_FOLDER}»`); }
+      await drive.updateTextFile(old.f.id, content, mime); addLog(it, `${want} actualizado en Drive`); return old.f.id;
     }
-    const id = await drive.createTextFile(folder, want, content, mime); rl(id, ext, "", want); addLog(it, `${want} creado en Drive`); return id;
+    const id = await drive.createTextFile(inSub ? await ensureSub() : folder, want, content, mime); rl(id, ext, "", want); addLog(it, `${want} creado en Drive${inSub ? ` (en «${TRANSCRIPTS_FOLDER}»)` : ""}`); return id;
   };
   it.mdId = await companion("md", md, "text/markdown", it.mdId);
   it.jsonId = await companion("json", JSON.stringify(json), "application/json", it.jsonId);
-  invalidateChildren(folder);
+  invalidateChildren(folder); if (subId) invalidateChildren(subId);
   c.persist();
 }
 

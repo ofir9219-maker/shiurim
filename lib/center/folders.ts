@@ -2,6 +2,7 @@
 // with Hebrew numerals compared by value ("תורה יד" before "תורה טו"), and each class's folder chain.
 import path from "node:path";
 import { STORAGE_DIR, readJson, writeJson } from "../storage";
+import { isTranscriptsFolder } from "./transcripts-folder";
 
 export type FolderNode = { id: string; name: string; parentId: string };
 type TreeFile = Record<string, { at: string; folders: FolderNode[] }>;
@@ -39,7 +40,7 @@ export async function syncFolderTree(collectionId: string, listChildren: (id: st
   for (let guard = 0; stack.length && guard < 3000; guard++) {
     const cur = stack.pop()!;
     for (const k of await listChildren(cur.id)) {
-      if (k.mimeType !== "application/vnd.google-apps.folder" || skip.has(k.id)) continue;
+      if (k.mimeType !== "application/vnd.google-apps.folder" || skip.has(k.id) || isTranscriptsFolder(k)) continue; // "transcripciones" is not a category
       folders.push({ id: k.id, name: k.name, parentId: cur.id });
       if (cur.depth < 8) stack.push({ id: k.id, depth: cur.depth + 1 });
     }

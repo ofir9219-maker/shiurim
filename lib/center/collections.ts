@@ -49,6 +49,8 @@ const CENTER = () => path.join(STORAGE_DIR, "center.json");
 type CenterCfg = { rootFolderId?: string; rootName?: string; migrations?: string[] };
 export const getCenter = (): CenterCfg => readJson<CenterCfg>(CENTER(), {});
 export const setCenterRoot = (rootFolderId: string, rootName: string) => writeJson(CENTER(), { ...getCenter(), rootFolderId, rootName });
+export const hasMigration = (m: string) => !!getCenter().migrations?.includes(m);
+export const addMigration = (m: string) => { const c = getCenter(); if (!c.migrations?.includes(m)) writeJson(CENTER(), { ...c, migrations: [...(c.migrations ?? []), m] }); };
 export const clearCenterRoot = () => writeJson(CENTER(), { ...getCenter(), rootFolderId: undefined, rootName: undefined });
 
 /** One-time switch of every folder's transcription model to AssemblyAI (the new default). Returns how many folders changed, or -1 if it already ran. */

@@ -9,6 +9,7 @@ import { berajotCollection, clearCenterRoot, getCenter, listCollections, removeC
 import { FAL_MODELS, LANGUAGES } from "@/lib/center/fal-models";
 import { ancestorPath, childrenCached, folderInfo, invalidateChildren, jobCfg, NO_COLLECTION, walkAudio, type Candidate } from "@/lib/center/jobs";
 import { statusOf, STATUS_LABEL } from "@/lib/center/status";
+import { isTranscriptsFolder } from "@/lib/center/transcripts-folder";
 import { cachedDurations, probeDuration } from "@/lib/center/duration";
 import { estimateRow, minutesFromSize, summarize } from "@/lib/center/estimate";
 import { getChatModels } from "@/lib/chat-models";
@@ -50,7 +51,9 @@ async function listOp(url: URL) {
   const dur = cachedDurations(); const undoable = undoableSet();
   const key = (n: string) => n.replace(/\.[A-Za-z0-9]{2,5}$/, "").normalize("NFC").toLowerCase();
   const jsons = new Set(kids.filter((k) => /\.json$/i.test(k.name) && !/\.ai(\.|$)/i.test(k.name)).map((k) => key(k.name)));
-  const mds = new Set(kids.filter((k) => /\.md$/i.test(k.name)).map((k) => key(k.name)));
+  const tsub = kids.find(isTranscriptsFolder);
+  const tkids = tsub ? await childrenCached(tsub.id) : [];
+  const mds = new Set([...kids, ...tkids].filter((k) => /\.md$/i.test(k.name)).map((k) => key(k.name)));
   const q = (url.searchParams.get("q") || "").toLowerCase();
   const rows = kids.filter((k) => (!foldersOnly || drive.isFolder(k)) && (!q || k.name.toLowerCase().includes(q))).map((k) => {
     if (drive.isFolder(k)) {

@@ -75,6 +75,15 @@ class Scheduler {
     try { this.diagnose(); } catch (e) { log(`diagnóstico: ${(e as Error).message}`); }
     // subfolders as site categories: folder trees of the published series + each ingested class's folder; rebuild the site DB if anything changed
     void this.syncFolders().catch((e) => log(`subcarpetas: ${(e as Error).message}`));
+    // one time: the transcripts (.md/.txt) of Berajot and Likute go to a "transcripciones" subfolder next to the audio (new ones are written there by the pipeline)
+    void (async () => {
+      const { hasMigration, addMigration } = await import("../center/collections");
+      if (hasMigration("transcripts-subfolder") || !drive.driveConnected()) return;
+      const { moveTranscriptsToSubfolders } = await import("../center/transcripts");
+      const r = await moveTranscriptsToSubfolders(log);
+      log(`transcripciones: ${r.moved} archivo(s) movidos a «transcripciones» en ${r.folders} carpeta(s)${r.failed ? `, ${r.failed} fallaron (se reintenta al reiniciar)` : ""}`);
+      if (!r.failed) addMigration("transcripts-subfolder");
+    })().catch((e) => log(`transcripciones: ${(e as Error).message}`));
     // published series: make sure every finished class has its audio in R2 (classes finished while the series was unpublished never got it)
     void (async () => {
       const { mirrorCollectionAudio } = await import("../center/mirror");
