@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import PdfViewer, { pdfViewerCss } from "./PdfViewer";
 import { chunksOf, dropRecording, keyOf, putChunk, unsentChunks } from "./idb";
 import { compose, locate, pieceAt, type Piece, type TakeRef, type TLTake } from "@/lib/grabadora/timeline";
 
@@ -68,7 +69,7 @@ export default function Recorder() {
   const [pending, setPending] = useState(0); const [waiting, setWaiting] = useState(0); const [online, setOnline] = useState(true);
   const [orphan, setOrphan] = useState<Cur | null>(null);
   const [playing, setPlaying] = useState(false);
-  const [viewing, setViewing] = useState<{ url: string; type: "pdf" | "text" | "video" | "audio"; name: string; text?: string } | null>(null);
+  const [viewing, setViewing] = useState<{ url: string; type: "pdf" | "text" | "video" | "audio"; name: string; text?: string; dl?: () => void } | null>(null);
 
   const cur = useRef<Cur | null>(null);
   const playhead = useRef(0);
@@ -534,7 +535,7 @@ export default function Recorder() {
   const fileType = (f: FileV): "pdf" | "text" | "video" | "audio" => f.kind === "video" ? "video" : f.kind === "audio" ? "audio" : f.kind === "asr" || /\.(md|txt)$/i.test(f.name) ? "text" : "pdf";
   const openFile = async (r: RecV, f: FileV) => {
     const type = fileType(f), url = fileUrl(r, f);
-    if (type !== "text") { setViewing({ url, type, name: f.name }); return; }
+    if (type !== "text") { setViewing({ url, type, name: f.name, dl: () => void saveFile(r, f) }); return; }
     setViewing({ url, type, name: f.name, text: "Cargando…" });
     try { const res = await fetch(url); setViewing({ url, type, name: f.name, text: res.ok ? await res.text() : "No se pudo abrir." }); }
     catch { setViewing({ url, type, name: f.name, text: "Sin internet: no se pudo abrir." }); }
@@ -557,7 +558,7 @@ export default function Recorder() {
   const savePrefs = (k: "audio" | "video", q: Quality) => { setKind(k); setQuality(q); ls.set(PREFS_KEY, { kind: k, quality: q }); };
   return (
     <div className="grab">
-      <style>{CSS}</style>
+      <style>{CSS + pdfViewerCss}</style>
       <header className="grab-top">
         <span className="grab-brand">Grabadora</span>
         <span className={`grab-net ${online ? "" : "off"}`}>
@@ -690,14 +691,14 @@ export default function Recorder() {
         </section>
       </>)}
 
-      {viewing && (
+      {viewing?.type === "pdf" && <PdfViewer url={viewing.url} name={viewing.name} onClose={() => setViewing(null)} onDownload={viewing.dl} />}
+      {viewing && viewing.type !== "pdf" && (
         <div className="grab-viewer" role="dialog" aria-modal="true">
           <div className="grab-viewer-top">
             <b className="grab-viewer-name">{viewing.name}</b>
             <button className="grab-btn small-btn" onClick={() => setViewing(null)}>Cerrar</button>
           </div>
           <div className="grab-viewer-body">
-            {viewing.type === "pdf" && <iframe src={viewing.url} title={viewing.name} />}
             {viewing.type === "video" && <video src={viewing.url} controls playsInline autoPlay />}
             {viewing.type === "audio" && <audio src={viewing.url} controls autoPlay />}
             {viewing.type === "text" && <pre dir="auto">{viewing.text}</pre>}
