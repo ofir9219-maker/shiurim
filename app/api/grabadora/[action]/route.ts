@@ -5,6 +5,8 @@ import { isRunning, processRec } from "@/lib/grabadora/process";
 import { r2DeletePrefix } from "@/lib/ingest/r2";
 import { putVideoChunk, videoPrefix, videoUploading } from "@/lib/grabadora/video";
 import { rateLimited, clientIp } from "@/lib/zone/http";
+import { ownsDriveId, recFiles } from "@/lib/grabadora/files";
+import { accessToken } from "@/lib/ingest/drive";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,7 +16,7 @@ const j = (v: unknown, status = 200) => NextResponse.json(v, { status, headers: 
 const view = (r: Rec) => ({
   id: r.id, title: r.title, createdAt: r.createdAt, endedAt: r.endedAt, status: r.status, durationMs: r.durationMs, error: r.error,
   takes: r.takes.map((t) => ({ n: t.n, chunks: t.chunks, bytes: t.bytes, discarded: !!t.discarded, ended: !!t.endedAt, ref: t.ref })),
-  audioUrl: r.audioUrl, folderName: r.folderName, driveName: r.driveName, nota: r.nota, busy: isRunning(r.id) || videoUploading(r.id), video: r.video ? { quality: r.video.quality, drive: r.video.drive, bytes: r.takes.reduce((a, t) => a + t.bytes, 0) } : undefined, hasTranscript: !!getTranscript(r.id),
+  audioUrl: r.audioUrl, folderName: r.folderName, driveName: r.driveName, nota: r.nota, busy: isRunning(r.id) || videoUploading(r.id), video: r.video ? { quality: r.video.quality, drive: r.video.drive, bytes: r.takes.reduce((a, t) => a + t.bytes, 0) } : undefined, hasTranscript: !!getTranscript(r.id), files: recFiles(r, !!getTranscript(r.id)),
 });
 const LONG_DAYS = 180; // the iPad home-screen app keeps its own cookie: stay signed in
 
@@ -99,5 +101,36 @@ export async function GET(req: Request, { params }: P) {
     const id = new URL(req.url).searchParams.get("id"); const r = id ? getRec(id) : null;
     return r ? j({ rec: view(r), transcript: getTranscript(r.id) }) : j({ error: "no encontrada" }, 404);
   }
+  if (action === "archivo") return archivo(req);
   return j({ error: "acción desconocida" }, 404);
+}
+
+const disp = (dl: boolean, name: string) => `${dl ? "attachment" : "inline"}; filename="${name.replace(/[^\x20-\x7e]/g, "_").replace(/"/g, "")}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+/** A file of a recording, to view (inline) or download (dl=1). Video keeps byte ranges so it can be scrubbed. */
+async function archivo(req: Request) {
+  const u = new URL(req.url); const id = u.searchParams.get("id"), k = u.searchParams.get("k") ?? "", dl = u.searchParams.get("dl") === "1";
+  const r = id ? getRec(id) : null; if (!r) return j({ error: "no encontrada" }, 404);
+  if (k === "t") {
+    const t = getTranscript(r.id); if (!t) return j({ error: "sin transcripción" }, 404);
+    const name = `${(r.title || r.id).replace(/[\\/:*?"<>|]/g, " ").trim()}.txt`;
+    return new Response(t.text, { headers: { "content-type": "text/plain; charset=utf-8", "content-disposition": disp(dl, name), "cache-control": "no-store" } });
+  }
+  if (!/^[\w-]{10,100}$/.test(k) || !ownsDriveId(r, k)) return j({ error: "archivo no encontrado" }, 404);
+  const tok = await accessToken();
+  const meta = await fetch(`https://www.googleapis.com/drive/v3/files/${k}?supportsAllDrives=true&fields=name,mimeType,size`, { headers: { authorization: `Bearer ${tok}` } });
+  if (!meta.ok) return j({ error: "no está en Drive" }, 404);
+  const m = (await meta.json()) as { name: string; mimeType: string };
+  const gdoc = m.mimeType.startsWith("application/vnd.google-apps.");
+  const src = gdoc
+    ? `https://www.googleapis.com/drive/v3/files/${k}/export?mimeType=application/pdf`
+    : `https://www.googleapis.com/drive/v3/files/${k}?alt=media&supportsAllDrives=true`;
+  const range = req.headers.get("range");
+  const f = await fetch(src, { headers: { authorization: `Bearer ${tok}`, ...(range && !gdoc ? { range } : {}) } });
+  if (!f.ok && f.status !== 206) return j({ error: "no se pudo leer de Drive" }, 502);
+  const name = gdoc ? `${m.name}.pdf` : m.name;
+  let type = gdoc ? "application/pdf" : m.mimeType || "application/octet-stream";
+  if (/\.(md|txt)$/i.test(name)) type = "text/plain; charset=utf-8";
+  const h: Record<string, string> = { "content-type": type, "content-disposition": disp(dl, name), "cache-control": "private, max-age=300", "accept-ranges": gdoc ? "none" : "bytes" };
+  for (const x of ["content-length", "content-range"]) { const v = f.headers.get(x); if (v) h[x] = v; }
+  return new Response(f.body, { status: f.status, headers: h });
 }

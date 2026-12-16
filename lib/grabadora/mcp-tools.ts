@@ -50,6 +50,11 @@ export const GRABADORA_TOOLS = [
     inputSchema: { type: "object", required: ["id", "carpeta_id", "nombre"], properties: { id: { type: "string" }, carpeta_id: { type: "string" }, nombre: { type: "string", description: "Nombre exacto del .mp4, sin extensión." } } },
   },
   {
+    name: "grabadora_adjuntar_archivo",
+    description: "Liga a una grabación un archivo de Drive que hiciste con ella (el PDF del maamar, el mareh mekomot, la transcripción .md/.txt…), para que Ofir lo vea y lo descargue desde la lista de la grabadora en su iPad. El audio y el video que guarda la grabadora ya aparecen solos. quitar=true lo desliga (no borra nada en Drive).",
+    inputSchema: { type: "object", required: ["id", "tipo", "drive_id"], properties: { id: { type: "string" }, tipo: { type: "string", enum: ["pdf", "maamar", "mareh", "transcripcion", "otro"], description: "pdf = PDF de la clase; maamar = maamar redactado; mareh = mareh mekomot (fuentes); transcripcion = transcripción corregida." }, drive_id: { type: "string" }, nombre: { type: "string", description: "Opcional; si falta, se usa el nombre del archivo en Drive." }, quitar: { type: "boolean" } } },
+  },
+  {
     name: "grabadora_marcar",
     description: "Cambia el estado de una grabación: 'procesada' cuando ya está clasificada y lista, 'lista' para devolverla a la bandeja. 'reintentar' vuelve a procesar una con error. Puede guardar una nota (por ejemplo, la duda que se le preguntó a Ofir).",
     inputSchema: { type: "object", required: ["id", "estado"], properties: { id: { type: "string" }, estado: { type: "string", enum: ["procesada", "lista", "reintentar"] }, nota: { type: "string" }, titulo: { type: "string" } } },
@@ -128,6 +133,22 @@ export async function callGrabadoraTool(name: string, args: Record<string, unkno
         videoToDrive(r, folderId, nombre, true);
         return text(`Subiendo el video a «${f.name}» como ${nombre}.mp4 en segundo plano. Revisa con grabadora_listar.`);
       } catch (e) { return text(`No se pudo: ${(e as Error).message}`, true); }
+    }
+    case "grabadora_adjuntar_archivo": {
+      const r = getRec(id); if (!r) return text("Grabación no encontrada.", true);
+      const did = typeof args.drive_id === "string" ? args.drive_id.trim() : "";
+      if (!/^[\w-]{10,100}$/.test(did)) return text("drive_id inválido.", true);
+      if (args.quitar === true) { const p = patchRec(id, { files: (r.files ?? []).filter((f) => f.driveId !== did) })!; return text(`Desligado. Archivos: ${(p.files ?? []).map((f) => f.name).join(", ") || "ninguno"}.`); }
+      const kinds = ["pdf", "maamar", "mareh", "transcripcion", "otro"] as const;
+      const kind = (kinds as readonly string[]).includes(String(args.tipo)) ? (args.tipo as (typeof kinds)[number]) : "otro";
+      try {
+        const f = await folderInfo(did);
+        if (f.mimeType === "application/vnd.google-apps.folder") return text("Eso es una carpeta; liga un archivo.", true);
+        const name = typeof args.nombre === "string" && args.nombre.trim() ? args.nombre.trim().slice(0, 200) : f.name;
+        const files = [...(r.files ?? []).filter((x) => x.driveId !== did), { kind, name, driveId: did, mime: f.mimeType }];
+        patchRec(id, { files });
+        return text(`Ligado a la grabación: ${name} (${kind}). Ofir ya lo puede ver y descargar en la grabadora.`);
+      } catch (e) { return text(`No encuentro ese archivo en Drive: ${(e as Error).message}`, true); }
     }
     case "grabadora_marcar": {
       const r = getRec(id); if (!r) return text("Grabación no encontrada.", true);

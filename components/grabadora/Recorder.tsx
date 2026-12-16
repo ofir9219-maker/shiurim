@@ -4,7 +4,8 @@ import { chunksOf, dropRecording, keyOf, putChunk, unsentChunks } from "./idb";
 import { compose, locate, pieceAt, type Piece, type TakeRef, type TLTake } from "@/lib/grabadora/timeline";
 
 type TakeV = { n: number; chunks: number; bytes: number; discarded: boolean; ended: boolean };
-type RecV = { id: string; title?: string; createdAt: string; status: string; durationMs?: number; error?: string; takes: TakeV[]; audioUrl?: string; folderName?: string; driveName?: string; nota?: string; busy: boolean; video?: { quality: string; drive?: string; bytes: number } };
+type FileV = { key: string; label: string; name: string; kind: string };
+type RecV = { files?: FileV[]; id: string; title?: string; createdAt: string; status: string; durationMs?: number; error?: string; takes: TakeV[]; audioUrl?: string; folderName?: string; driveName?: string; nota?: string; busy: boolean; video?: { quality: string; drive?: string; bytes: number } };
 /** The recording in progress. Lives in localStorage so it survives a closed app; its audio lives in IndexedDB. */
 type Cur = { id: string; mime: string; take: number; seq: number; startedAt: string; takes: TLTake[]; peaks: number[]; video?: Quality };
 type Quality = "480" | "720" | "1080";
@@ -67,6 +68,7 @@ export default function Recorder() {
   const [pending, setPending] = useState(0); const [waiting, setWaiting] = useState(0); const [online, setOnline] = useState(true);
   const [orphan, setOrphan] = useState<Cur | null>(null);
   const [playing, setPlaying] = useState(false);
+  const [viewing, setViewing] = useState<{ url: string; type: "pdf" | "text" | "video" | "audio"; name: string; text?: string } | null>(null);
 
   const cur = useRef<Cur | null>(null);
   const playhead = useRef(0);
@@ -528,6 +530,30 @@ export default function Recorder() {
   const onUp = () => { drag.current = null; syncClock(); };
 
   const atEnd = isVideo || pos >= len - 150;
+  const fileUrl = (r: RecV, f: FileV, dl = false) => `/api/grabadora/archivo?id=${encodeURIComponent(r.id)}&k=${encodeURIComponent(f.key)}${dl ? "&dl=1" : ""}`;
+  const fileType = (f: FileV): "pdf" | "text" | "video" | "audio" => f.kind === "video" ? "video" : f.kind === "audio" ? "audio" : f.kind === "asr" || /\.(md|txt)$/i.test(f.name) ? "text" : "pdf";
+  const openFile = async (r: RecV, f: FileV) => {
+    const type = fileType(f), url = fileUrl(r, f);
+    if (type !== "text") { setViewing({ url, type, name: f.name }); return; }
+    setViewing({ url, type, name: f.name, text: "Cargando…" });
+    try { const res = await fetch(url); setViewing({ url, type, name: f.name, text: res.ok ? await res.text() : "No se pudo abrir." }); }
+    catch { setViewing({ url, type, name: f.name, text: "Sin internet: no se pudo abrir." }); }
+  };
+  /** Download: the iPad's share sheet (Guardar en Archivos) when it can take the file, else a plain download. */
+  const saveFile = async (r: RecV, f: FileV) => {
+    const url = fileUrl(r, f, true);
+    if (f.kind !== "video" && typeof navigator.canShare === "function") {
+      try {
+        setMsg(`Preparando ${f.name}…`);
+        const res = await fetch(url); if (!res.ok) throw new Error("No se pudo descargar.");
+        const blob = await res.blob();
+        const file = new File([blob], f.name, { type: blob.type || "application/octet-stream" });
+        setMsg("");
+        if (navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: f.name }).catch(() => {}); return; }
+      } catch (e) { setMsg((e as Error).message); return; }
+    }
+    const a = document.createElement("a"); a.href = url; a.download = f.name; document.body.appendChild(a); a.click(); a.remove();
+  };
   const savePrefs = (k: "audio" | "video", q: Quality) => { setKind(k); setQuality(q); ls.set(PREFS_KEY, { kind: k, quality: q }); };
   return (
     <div className="grab">
@@ -644,6 +670,17 @@ export default function Recorder() {
               {r.nota && <div className="small">{r.nota}</div>}
               {r.error && <div className="small grab-err">{r.error}</div>}
               {r.audioUrl && <audio controls preload="none" src={r.audioUrl} />}
+              {!!r.files?.length && (
+                <div className="grab-files">
+                  {r.files.map((f) => (
+                    <div key={f.key} className="grab-file">
+                      <span className="grab-file-name"><b>{f.label}</b><span className="grab-muted small">{f.name}</span></span>
+                      <button className="grab-btn small-btn" onClick={() => void openFile(r, f)}>Ver</button>
+                      <button className="grab-btn small-btn" onClick={() => void saveFile(r, f)}>Descargar</button>
+                    </div>
+                  ))}
+                </div>
+              )}
               <div className="grab-row left">
                 {r.status === "error" && !r.busy && <button className="grab-btn" onClick={() => api("retry", { id: r.id }).then(refresh).catch((e) => setMsg(e.message))}>Reintentar</button>}
                 {!r.busy && r.status !== "subiendo" && r.status !== "transcribiendo" && <button className="grab-btn small-btn" onClick={() => askDelete(r)}>Borrar</button>}
@@ -652,6 +689,21 @@ export default function Recorder() {
           ))}
         </section>
       </>)}
+
+      {viewing && (
+        <div className="grab-viewer" role="dialog" aria-modal="true">
+          <div className="grab-viewer-top">
+            <b className="grab-viewer-name">{viewing.name}</b>
+            <button className="grab-btn small-btn" onClick={() => setViewing(null)}>Cerrar</button>
+          </div>
+          <div className="grab-viewer-body">
+            {viewing.type === "pdf" && <iframe src={viewing.url} title={viewing.name} />}
+            {viewing.type === "video" && <video src={viewing.url} controls playsInline autoPlay />}
+            {viewing.type === "audio" && <audio src={viewing.url} controls autoPlay />}
+            {viewing.type === "text" && <pre dir="auto">{viewing.text}</pre>}
+          </div>
+        </div>
+      )}
 
       {ask && (
         <div className="grab-sheet" role="dialog" aria-modal="true" onClick={() => setAsk(null)}>
@@ -694,6 +746,18 @@ const CSS = `
 .grab-seg button.on{background:var(--ink,#15223f);color:var(--on-ink,#fff)}
 .grab-preview{width:100%;max-width:560px;margin:0 auto 8px;border-radius:12px;background:#000;aspect-ratio:16/9;object-fit:cover;transform:scaleX(-1);display:block}
 .grab-cam{text-align:center;margin-bottom:8px}
+.grab-files{display:flex;flex-direction:column;gap:6px;margin-top:8px;border-top:1px solid rgba(0,0,0,.08);padding-top:8px}
+.grab-file{display:flex;align-items:center;gap:8px}
+.grab-file-name{flex:1;min-width:0;display:flex;flex-direction:column}
+.grab-file-name .small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.grab-viewer{position:fixed;inset:0;z-index:60;background:#fff;display:flex;flex-direction:column}
+.grab-viewer-top{display:flex;align-items:center;gap:10px;padding:12px 16px;padding-top:calc(12px + env(safe-area-inset-top));border-bottom:1px solid #ddd}
+.grab-viewer-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.grab-viewer-body{flex:1;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;display:flex}
+.grab-viewer-body iframe{flex:1;border:0;width:100%;height:100%}
+.grab-viewer-body video{width:100%;max-height:100%;background:#000}
+.grab-viewer-body audio{margin:24px auto}
+.grab-viewer-body pre{white-space:pre-wrap;font:16px/1.6 inherit;font-family:inherit;padding:16px 20px;margin:0;width:100%}
 .grab-preview.review{transform:none}
 .grab-cam.full{position:fixed;inset:0;z-index:50;background:#000;margin:0;display:flex;flex-direction:column}
 .grab-cam.full .grab-preview{flex:1;max-width:none;width:100%;height:100%;border-radius:0;aspect-ratio:auto;object-fit:contain;margin:0}

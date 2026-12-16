@@ -10,6 +10,8 @@ import type { TakeRef } from "./timeline";
 export type RecStatus = "grabando" | "subiendo" | "transcribiendo" | "lista" | "error" | "procesada";
 export type Take = { n: number; startedAt: string; endedAt?: string; chunks: number; bytes: number; discarded?: boolean; ref?: TakeRef; sizes?: Record<string, number> };
 /** A video recording: its pieces go straight to R2 (the volume is small) and the video is kept only in Drive, never published. */
+export type RecFileKind = "pdf" | "mareh" | "transcripcion" | "maamar" | "otro";
+export type RecFile = { kind: RecFileKind; name: string; driveId: string; mime?: string };
 export type VideoInfo = { quality: string; drive?: "subiendo" | "lista" | "error"; driveIds?: string[]; driveNames?: string[]; driveFolderId?: string; driveError?: string; inR2?: boolean };
 export type Rec = {
   id: string; title?: string; createdAt: string; endedAt?: string; mime: string; ext: string;
@@ -18,6 +20,7 @@ export type Rec = {
   // Set by Claude Duet through the connector:
   video?: VideoInfo;
   folderId?: string; folderName?: string; driveFileId?: string; driveName?: string; nota?: string; procesadaAt?: string;
+  files?: RecFile[]; // PDF, mareh mekomot, transcripción… that Claude Duet made from it, to view and download on the iPad
 };
 export type TSeg = { startMs: number; endMs: number; text: string };
 export type Transcript = { model: string; language: string; text: string; segments: TSeg[]; createdAt: string };
