@@ -7,6 +7,8 @@ import { putVideoChunk, videoPrefix, videoUploading } from "@/lib/grabadora/vide
 import { rateLimited, clientIp } from "@/lib/zone/http";
 import { ownsDriveId, recFiles } from "@/lib/grabadora/files";
 import { accessToken } from "@/lib/ingest/drive";
+import { correoEnCurso, enviarCorreoClase, faltaParaCorreo } from "@/lib/correo/clase";
+import { correoConfigurado } from "@/lib/correo/enviar";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,6 +19,8 @@ const view = (r: Rec) => ({
   id: r.id, title: r.title, createdAt: r.createdAt, endedAt: r.endedAt, status: r.status, durationMs: r.durationMs, error: r.error,
   takes: r.takes.map((t) => ({ n: t.n, chunks: t.chunks, bytes: t.bytes, discarded: !!t.discarded, ended: !!t.endedAt, ref: t.ref })),
   audioUrl: r.audioUrl, folderName: r.folderName, driveName: r.driveName, nota: r.nota, busy: isRunning(r.id) || videoUploading(r.id), video: r.video ? { quality: r.video.quality, drive: r.video.drive, bytes: r.takes.reduce((a, t) => a + t.bytes, 0) } : undefined, hasTranscript: !!getTranscript(r.id), files: recFiles(r, !!getTranscript(r.id)),
+  correo: r.correo ? { ...r.correo, estado: correoEnCurso(r.id) ? "enviando" : r.correo.estado === "enviando" ? "error" : r.correo.estado, ...(r.correo.estado === "enviando" && !correoEnCurso(r.id) ? { error: "se interrumpió; vuelve a intentarlo" } : {}) } : undefined,
+  correoFalta: faltaParaCorreo(r) ?? undefined,
 });
 const LONG_DAYS = 180; // the iPad home-screen app keeps its own cookie: stay signed in
 
@@ -79,6 +83,18 @@ export async function POST(req: Request, { params }: P) {
       const p = patchRec(r.id, { endedAt: r.endedAt ?? new Date().toISOString(), status: "subiendo", takes: r.takes.map((t) => ({ ...t, endedAt: t.endedAt ?? new Date().toISOString() })) })!;
       void processRec(r.id);
       return j({ rec: view(p) });
+    }
+    case "correo": {
+      // The site sends the class email to the series' list from /admin/correos; the iPad only says which class.
+      if (!validId(body.id)) return j({ error: "id inválido" }, 400);
+      const r = getRec(body.id); if (!r) return j({ error: "no encontrada" }, 404);
+      if (!correoConfigurado()) return j({ error: "El correo del sitio todavía no está configurado en Railway." }, 503);
+      const falta = faltaParaCorreo(r); if (falta) return j({ error: `Todavía no: ${falta}.` }, 409);
+      if (correoEnCurso(r.id)) return j({ error: "Ya se está mandando." }, 409);
+      const reenviar = (body as { reenviar?: boolean }).reenviar === true;
+      if (r.correo?.enviadoAt && !reenviar) return j({ error: "El correo de esta clase ya salió." }, 409);
+      void enviarCorreoClase(r.id, { reenviar }).catch((e) => console.error("correo:", e));
+      return j({ rec: view({ ...r, correo: { estado: "enviando", at: new Date().toISOString(), enviadoAt: r.correo?.enviadoAt } }) });
     }
     case "delete": {
       if (!validId(body.id)) return j({ error: "id inválido" }, 400);

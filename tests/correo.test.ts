@@ -1,0 +1,135 @@
+// Correos de las clases: listas por serie, armado del correo y envío por el sitio (con Drive y Gmail simulados).
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import type { Mensaje } from "../lib/correo/enviar";
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "correo-test-"));
+process.env.STORAGE_DIR = path.join(tmp, "storage");
+process.env.WORK_DIR = path.join(tmp, "work");
+delete process.env.CORREO_WEBHOOK; delete process.env.CORREO_SECRETO;
+process.env.CORREO_LISTAS = JSON.stringify({ general: ["dueno@example.com", "Gabi@Example.com"], series: { "ברכות שר לשמחה": ["dueno@example.com", "isaac@example.com"] } });
+
+const listas = await import("../lib/correo/listas");
+const clase = await import("../lib/correo/clase");
+const enviar = await import("../lib/correo/enviar");
+const store = await import("../lib/grabadora/store");
+const { BERAJOT_FOLDER_ID, upsertCollection } = await import("../lib/center/collections");
+
+test("parseLista limpia, baja a minúsculas, quita repetidos y separa las malas", () => {
+  const r = listas.parseLista("a@x.com, A@X.com\nb@y.org  no-es-correo; c@z.mx");
+  assert.deepEqual(r.ok, ["a@x.com", "b@y.org", "c@z.mx"]);
+  assert.deepEqual(r.malas, ["no-es-correo"]);
+});
+
+test("nombre, tasa del audio y texto del correo", () => {
+  assert.deepEqual(clase.partesDelNombre("97. ברכות יג ע׳׳ב - וגנו אפרקיד"), { n: "97", temas: "וגנו אפרקיד" });
+  assert.deepEqual(clase.partesDelNombre("algo suelto"), {});
+  assert.equal(clase.kbpsPara(60 * 60_000, 17 * 1024 * 1024), 32);   // 1 h cabe a 32 kbps
+  assert.equal(clase.kbpsPara(4 * 60 * 60_000, 17 * 1024 * 1024), null); // 4 h no cabe ni a 16
+  const t = clase.cuerpo({ nombre: "97. ברכות יג ע׳׳ב - וגנו אפרקיד", serie: "ברכות שר לשמחה", firma: "Ofir",
+    enlaces: [{ etiqueta: "Audio", url: "https://a" }, { etiqueta: "Maamar", url: "https://m" }], adjuntos: ["Maamar"], audio: "enlace" });
+  assert.match(t, /^Hola,\n\nLes mando la clase 97 de ברכות שר לשמחה: וגנו אפרקיד\.\n\nAudio: https:\/\/a\nMaamar: https:\/\/m\n/);
+  assert.match(t, /El audio va solo por enlace/);
+  assert.match(t, /\nOfir$/);
+});
+
+test("la siembra no está confirmada; guardar con una dirección mala no guarda nada", () => {
+  const s = listas.getListas();
+  assert.equal(s.confirmadas, false);
+  assert.deepEqual(s.series[BERAJOT_FOLDER_ID], ["dueno@example.com", "isaac@example.com"]);
+  assert.deepEqual(s.general, ["dueno@example.com", "gabi@example.com"]);
+  const bad = listas.saveListas({ general: "x@y.com, roto", series: {} });
+  assert.deepEqual(bad.malas, ["roto"]);
+  assert.equal(listas.getListas().confirmadas, false);
+});
+
+const id = "g20261217abcdef01";
+const SUB = "subcarpetaDeBerajot";
+function fakeDeps(log: { compartir: string[]; mandados: Mensaje[]; fallar?: boolean }) {
+  return {
+    dueño: () => "dueno@example.com",
+    parents: async (x: string) => (x === SUB ? [BERAJOT_FOLDER_ID] : []),
+    bajar: async (x: string) => Buffer.from(`pdf-${x}`),
+    compartir: async (fid: string, email: string) => { log.compartir.push(`${fid}>${email}`); },
+    achicar: async () => Buffer.alloc(1000),
+    mandar: async (m: Mensaje) => { if (log.fallar) throw new Error("Gmail no lo mandó: cuota"); log.mandados.push(m); return { ok: true as const }; },
+    token: async () => "t",
+  };
+}
+
+test("no manda nada sin listas confirmadas ni sin configurar el correo", async () => {
+  const r = store.createRec("audio/mp4", undefined, id);
+  store.patchRec(r.id, { status: "procesada", folderId: SUB, driveFileId: "AUDIO", driveName: "97. ברכות יג ע׳׳ב - וגנו אפרקיד.m4a", durationMs: 50 * 60_000,
+    files: [{ kind: "transcripcion", name: "97.md", driveId: "TXT" }, { kind: "mareh", name: "מראה מקומות 97.pdf", driveId: "MAREH" }, { kind: "pdf", name: "97.pdf", driveId: "PDF" }] });
+  await assert.rejects(clase.enviarCorreoClase(id, { deps: fakeDeps({ compartir: [], mandados: [] }) }), /no está configurado/);
+  process.env.CORREO_WEBHOOK = "https://script.google.com/macros/s/X/exec"; process.env.CORREO_SECRETO = "s";
+  const log = { compartir: [] as string[], mandados: [] as Mensaje[] };
+  const c = await clase.enviarCorreoClase(id, { deps: fakeDeps(log) });
+  assert.equal(c.estado, "error"); assert.match(c.error!, /no están confirmadas/);
+  assert.equal(log.mandados.length, 0);
+});
+
+test("manda a la lista de la serie, con PDF y mareh adjuntos, sin la transcripción, y una sola vez", async () => {
+  listas.saveListas({ general: "dueno@example.com\ngabi@example.com", series: { [BERAJOT_FOLDER_ID]: "dueno@example.com, isaac@example.com" }, auto: true, firma: "Ofir" });
+  assert.equal(listas.getListas().confirmadas, true);
+  const log = { compartir: [] as string[], mandados: [] as Mensaje[] };
+  const c = await clase.enviarCorreoClase(id, { deps: fakeDeps(log) });
+  assert.equal(c.estado, "enviado", c.error ?? "");
+  assert.equal(log.mandados.length, 1);
+  const m = log.mandados[0];
+  assert.deepEqual(m.para, ["dueno@example.com", "isaac@example.com"]);
+  assert.equal(m.asunto, "97. ברכות יג ע׳׳ב - וגנו אפרקיד");
+  assert.deepEqual(m.adjuntos!.map((a) => a.nombre), ["97.pdf", "מראה מקומות 97.pdf", "97. ברכות יג ע׳׳ב - וגנו אפרקיד.mp3"]);
+  assert.doesNotMatch(m.texto, /TXT|97\.md/);
+  assert.match(m.texto, /Maamar: https:\/\/drive\.google\.com\/file\/d\/PDF\//);
+  assert.match(m.texto, /מראה מקומות: https:\/\/drive\.google\.com\/file\/d\/MAREH\//);
+  assert.match(m.texto, /una copia más liviana/);
+  // Se comparte con Isaac, no con el dueño, y nunca la transcripción.
+  assert.deepEqual(log.compartir.sort(), ["AUDIO>isaac@example.com", "MAREH>isaac@example.com", "PDF>isaac@example.com"]);
+  assert.equal(store.getRec(id)!.correo!.lista, "ברכות שר לשמחה");
+  await assert.rejects(clase.enviarCorreoClase(id, { deps: fakeDeps(log) }), /ya salió/);
+  assert.equal(log.mandados.length, 1);
+});
+
+test("un reenvío que falla guarda el error sin borrar que ya había salido", async () => {
+  const log = { compartir: [] as string[], mandados: [] as Mensaje[], fallar: true };
+  const c = await clase.enviarCorreoClase(id, { reenviar: true, deps: fakeDeps(log) });
+  assert.equal(c.estado, "error"); assert.ok(c.enviadoAt); assert.equal(c.veces, 1);
+  log.fallar = false;
+  const d = await clase.enviarCorreoClase(id, { reenviar: true, deps: fakeDeps(log) });
+  assert.equal(d.estado, "enviado"); assert.equal(d.veces, 2);
+});
+
+test("otra serie sin lista propia usa la lista general", async () => {
+  upsertCollection({ folderId: "carpetaPerekJelek", name: "פרק חלק" });
+  const id2 = "g20261217abcdef02";
+  store.createRec("audio/mp4", undefined, id2);
+  store.patchRec(id2, { status: "procesada", folderId: "carpetaPerekJelek", driveFileId: "AUDIO2", driveName: "10. פרק חלק.m4a", durationMs: 4 * 60 * 60_000, files: [{ kind: "maamar", name: "10.pdf", driveId: "PDF2" }] });
+  const log = { compartir: [] as string[], mandados: [] as Mensaje[] };
+  const c = await clase.enviarCorreoClase(id2, { deps: fakeDeps(log) });
+  assert.equal(c.estado, "enviado", c.error ?? "");
+  assert.deepEqual(log.mandados[0].para, ["dueno@example.com", "gabi@example.com"]);
+  assert.equal(c.audio, "enlace"); // 4 h no cabe: solo por enlace
+  assert.match(log.mandados[0].texto, /solo por enlace/);
+});
+
+test("sin PDF todavía no se puede mandar", () => {
+  const r = store.createRec("audio/mp4", undefined, "g20261217abcdef03");
+  assert.match(clase.faltaParaCorreo({ ...r, driveFileId: "A", files: [{ kind: "transcripcion", name: "t.md", driveId: "T" }] })!, /PDF/);
+});
+
+test("mandar() solo habla con Apps Script y avisa si el script responde mal", async () => {
+  process.env.CORREO_WEBHOOK = "https://evil.example.com/hook";
+  await assert.rejects(enviar.mandar({ para: ["a@x.com"], asunto: "a", texto: "b" }, (async () => new Response("{}")) as typeof fetch), /no es una dirección de Apps Script/);
+  process.env.CORREO_WEBHOOK = "https://script.google.com/macros/s/X/exec";
+  let enviado = "";
+  const ok = await enviar.mandar({ para: ["a@x.com"], asunto: "a", texto: "b", adjuntos: [{ nombre: "x.pdf", tipo: "application/pdf", datos: Buffer.from("hola") }] },
+    (async (_u: string, init: RequestInit) => { enviado = String(init.body); return new Response(JSON.stringify({ ok: true, de: "dueno@example.com" })); }) as typeof fetch);
+  assert.equal(ok.de, "dueno@example.com");
+  const j = JSON.parse(enviado); assert.equal(j.secreto, "s"); assert.equal(j.adjuntos[0].base64, Buffer.from("hola").toString("base64"));
+  await assert.rejects(enviar.mandar({ para: ["a@x.com"], asunto: "a", texto: "b" }, (async () => new Response("<html>login</html>", { status: 200 })) as typeof fetch), /no respondió bien/);
+});

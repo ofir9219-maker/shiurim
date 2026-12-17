@@ -6,6 +6,9 @@ import { getRec, getTranscript, listRecs, patchRec, fmtMs, type Rec } from "./st
 import { audioToDrive, folderInfo } from "./drive";
 import { processRec } from "./process";
 import { videoToDrive } from "./video";
+import { correoEnCurso, enviarCorreoClase, faltaParaCorreo } from "../correo/clase";
+import { correoConfigurado } from "../correo/enviar";
+import { getListas } from "../correo/listas";
 
 const TZ = process.env.GRABADORA_TZ || "America/Mexico_City";
 const local = (iso?: string) => iso ? new Date(iso).toLocaleString("es-MX", { timeZone: TZ, weekday: "long", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
@@ -56,7 +59,7 @@ export const GRABADORA_TOOLS = [
   },
   {
     name: "grabadora_marcar",
-    description: "Cambia el estado de una grabación: 'procesada' cuando ya está clasificada y lista, 'lista' para devolverla a la bandeja. 'reintentar' vuelve a procesar una con error. Puede guardar una nota (por ejemplo, la duda que se le preguntó a Ofir).",
+    description: "Cambia el estado de una grabación: 'procesada' cuando ya está clasificada y lista (liga antes el PDF y el mareh con grabadora_adjuntar_archivo: al marcarla procesada, el sitio manda solo el correo de la clase a la lista de su serie que Ofir configuró en el admin; tú no mandas ese correo), 'lista' para devolverla a la bandeja. 'reintentar' vuelve a procesar una con error. Puede guardar una nota (por ejemplo, la duda que se le preguntó a Ofir).",
     inputSchema: { type: "object", required: ["id", "estado"], properties: { id: { type: "string" }, estado: { type: "string", enum: ["procesada", "lista", "reintentar"] }, nota: { type: "string" }, titulo: { type: "string" } } },
   },
 ];
@@ -65,7 +68,8 @@ const text = (t: string, isError = false) => ({ content: [{ type: "text", text: 
 const line = (r: Rec) => [
   `${r.id}  [${r.status}]`, r.video ? `VIDEO ${r.video.quality}p (solo Drive, nunca al sitio)${r.video.drive ? `, video en Drive: ${r.video.drive}` : ""}${r.video.driveNames?.length ? ` (${r.video.driveNames.join(", ")})` : ""}${r.video.driveError ? `, error del video: ${r.video.driveError}` : ""}` : null, `inicio: ${local(r.createdAt)}`, r.endedAt ? `fin: ${local(r.endedAt)}` : null,
   r.durationMs ? `duración: ${fmtMs(r.durationMs)}` : null, r.title ? `título: ${r.title}` : null,
-  r.folderName ? `carpeta: ${r.folderName}` : null, r.driveName ? `archivo: ${r.driveName}` : null, r.nota ? `nota: ${r.nota}` : null, r.error ? `error: ${r.error}` : null,
+  r.folderName ? `carpeta: ${r.folderName}` : null,
+  r.correo ? `correo: ${correoEnCurso(r.id) ? "enviando" : r.correo.estado}${r.correo.enviadoAt ? ` (salió ${local(r.correo.enviadoAt)} a ${r.correo.para?.length ?? 0}, lista ${r.correo.lista}, audio ${r.correo.audio === "adjunto" ? "adjunto" : "por enlace"}${r.correo.noCompartido?.length ? `, sin compartir en Drive: ${r.correo.noCompartido.length}` : ""})` : ""}${r.correo.estado === "error" && r.correo.error ? `: ${r.correo.error}` : ""}` : null, r.driveName ? `archivo: ${r.driveName}` : null, r.nota ? `nota: ${r.nota}` : null, r.error ? `error: ${r.error}` : null,
 ].filter(Boolean).join(" · ");
 
 export async function callGrabadoraTool(name: string, args: Record<string, unknown>) {
@@ -161,7 +165,16 @@ export async function callGrabadoraTool(name: string, args: Record<string, unkno
       }
       if (args.estado === "procesada" && r.status !== "lista" && r.status !== "procesada") return text(`Todavía no está transcrita (estado ${r.status}).`, true);
       const p = patchRec(id, { status: args.estado === "procesada" ? "procesada" : "lista", procesadaAt: args.estado === "procesada" ? new Date().toISOString() : undefined, ...(nota !== undefined ? { nota } : {}), ...(titulo ? { title: titulo } : {}) })!;
-      return text(`Hecho: ${line(p)}`);
+      let extra = "";
+      if (args.estado === "procesada" && !p.correo?.enviadoAt) {
+        const l = getListas(), falta = faltaParaCorreo(p);
+        if (!l.auto) extra = " Correo: el envío automático está apagado en el admin; Ofir lo manda con el botón de la grabadora.";
+        else if (!l.confirmadas) extra = " Correo: no salió porque Ofir todavía no confirma las listas en Admin > Correos.";
+        else if (!correoConfigurado()) extra = " Correo: no salió porque el correo del sitio no está configurado en Railway.";
+        else if (falta) extra = ` Correo: no salió porque ${falta}.`;
+        else { void enviarCorreoClase(id).catch((e) => console.error("correo:", e)); extra = " El sitio está mandando el correo de la clase a la lista de su serie; revisa el resultado con grabadora_listar."; }
+      }
+      return text(`Hecho: ${line(p)}${extra}`);
     }
     case "grabadora_quitar_clase": {
       const audioId = typeof args.audio_id === "string" ? args.audio_id.trim() : "";

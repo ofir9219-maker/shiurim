@@ -6,7 +6,8 @@ import { compose, locate, pieceAt, type Piece, type TakeRef, type TLTake } from 
 
 type TakeV = { n: number; chunks: number; bytes: number; discarded: boolean; ended: boolean };
 type FileV = { key: string; label: string; name: string; kind: string };
-type RecV = { files?: FileV[]; id: string; title?: string; createdAt: string; status: string; durationMs?: number; error?: string; takes: TakeV[]; audioUrl?: string; folderName?: string; driveName?: string; nota?: string; busy: boolean; video?: { quality: string; drive?: string; bytes: number } };
+type RecV = { files?: FileV[]; id: string; title?: string; createdAt: string; status: string; durationMs?: number; error?: string; takes: TakeV[]; audioUrl?: string; folderName?: string; driveName?: string; nota?: string; busy: boolean; correo?: CorreoV; correoFalta?: string; video?: { quality: string; drive?: string; bytes: number } };
+type CorreoV = { estado: "enviando" | "enviado" | "error"; enviadoAt?: string; para?: string[]; lista?: string; audio?: "adjunto" | "enlace"; noCompartido?: string[]; error?: string };
 /** The recording in progress. Lives in localStorage so it survives a closed app; its audio lives in IndexedDB. */
 type Cur = { id: string; mime: string; take: number; seq: number; startedAt: string; takes: TLTake[]; peaks: number[]; video?: Quality };
 type Quality = "480" | "720" | "1080";
@@ -54,6 +55,17 @@ async function api(path: string, body?: unknown, method = "POST") {
   return j;
 }
 const pieceEnd = (p: Piece) => p.t0 + (p.src1 - p.src0);
+
+function CorreoLine({ r }: { r: RecV }) {
+  const c = r.correo;
+  if (!c) return r.correoFalta ? <div className="grab-muted small">Correo: falta, porque {r.correoFalta}.</div> : null;
+  if (c.estado === "enviando") return <div className="grab-muted small">Mandando el correo…</div>;
+  const sent = c.enviadoAt ? `Correo enviado ${when(c.enviadoAt)} a ${c.para?.length ?? 0} (${c.lista === "general" ? "lista general" : c.lista}), audio ${c.audio === "adjunto" ? "adjunto" : "por enlace"}.` : "";
+  return (<>
+    {sent && <div className="grab-muted small">{sent}{c.noCompartido?.length ? ` No se pudo compartir en Drive con: ${c.noCompartido.join(", ")}.` : ""}</div>}
+    {c.estado === "error" && <div className="small grab-err">No salió el correo: {c.error ?? "error desconocido"}.</div>}
+  </>);
+}
 
 export default function Recorder() {
   const [mode, setMode] = useState<Mode>("loading");
@@ -366,6 +378,11 @@ export default function Recorder() {
       ls.set(OPS_KEY, ls.get<Op[]>(OPS_KEY, []).filter((o) => o.id !== r.id)); await dropRecording(r.id);
       setMsg("Grabación borrada del servidor."); void refresh();
     } catch (e) { setMsg((e as Error).message); }
+  };
+  const sendMail = (r: RecV) => {
+    const again = !!r.correo?.enviadoAt;
+    if (again && !confirm("El correo de esta clase ya salió. ¿Mandarlo otra vez a la misma lista?")) return;
+    void api("correo", { id: r.id, reenviar: again }).then(refresh).catch((e) => setMsg(e.message));
   };
   const askDelete = (r: RecV) => {
     const done = r.status === "procesada";
@@ -682,7 +699,9 @@ export default function Recorder() {
                   ))}
                 </div>
               )}
+              {r.status === "procesada" && <CorreoLine r={r} />}
               <div className="grab-row left">
+                {r.status === "procesada" && !r.correoFalta && r.correo?.estado !== "enviando" && <button className="grab-btn small-btn" onClick={() => sendMail(r)}>{r.correo?.enviadoAt ? "Reenviar correo" : "Enviar correo"}</button>}
                 {r.status === "error" && !r.busy && <button className="grab-btn" onClick={() => api("retry", { id: r.id }).then(refresh).catch((e) => setMsg(e.message))}>Reintentar</button>}
                 {!r.busy && r.status !== "subiendo" && r.status !== "transcribiendo" && <button className="grab-btn small-btn" onClick={() => askDelete(r)}>Borrar</button>}
               </div>

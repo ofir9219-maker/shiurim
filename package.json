@@ -18,6 +18,7 @@
     "test:center": "node --import tsx --test tests/center.test.ts tests/center-e2e.test.ts tests/series.test.ts tests/zone.test.ts",
     "test:maamarim": "node --import tsx --test tests/maamarim.test.ts",
     "test:grabadora": "node --import tsx --test tests/grabadora.test.ts",
+    "test:correo": "node --import tsx --test tests/correo.test.ts",
     "test:agent": "node --import tsx --test tests/agent.test.ts",
     "test:classes": "node --import tsx --test tests/class-groups.test.ts"
   },

@@ -13,6 +13,11 @@ export type Take = { n: number; startedAt: string; endedAt?: string; chunks: num
 export type RecFileKind = "pdf" | "mareh" | "transcripcion" | "maamar" | "otro";
 export type RecFile = { kind: RecFileKind; name: string; driveId: string; mime?: string };
 export type VideoInfo = { quality: string; drive?: "subiendo" | "lista" | "error"; driveIds?: string[]; driveNames?: string[]; driveFolderId?: string; driveError?: string; inR2?: boolean };
+/** The class email that the site sends to the series' list (lib/correo/clase.ts). */
+export type CorreoInfo = {
+  estado: "enviando" | "enviado" | "error"; at: string; enviadoAt?: string; para?: string[]; lista?: string;
+  adjuntos?: string[]; audio?: "adjunto" | "enlace"; noCompartido?: string[]; error?: string; veces?: number;
+};
 export type Rec = {
   id: string; title?: string; createdAt: string; endedAt?: string; mime: string; ext: string;
   status: RecStatus; takes: Take[]; durationMs?: number; r2Key?: string; audioUrl?: string; sizeBytes?: number;
@@ -20,6 +25,7 @@ export type Rec = {
   // Set by Claude Duet through the connector:
   video?: VideoInfo;
   folderId?: string; folderName?: string; driveFileId?: string; driveName?: string; nota?: string; procesadaAt?: string;
+  correo?: CorreoInfo;
   files?: RecFile[]; // PDF, mareh mekomot, transcripción… that Claude Duet made from it, to view and download on the iPad
 };
 export type TSeg = { startMs: number; endMs: number; text: string };

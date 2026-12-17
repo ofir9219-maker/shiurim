@@ -6,6 +6,7 @@ const TABS = [
   { key: "estado", href: "/admin/estado", label: "Cola y costos" },
   { key: "zona", href: "/admin/zona-ia", label: "Zona IA" },
   { key: "maamarim", href: "/admin/maamarim", label: "Maamarim" },
+  { key: "correos", href: "/admin/correos", label: "Correos" },
 ] as const;
 
 /** One admin area: the same tabs on every admin page, plus links back to the site and to sign out. */
