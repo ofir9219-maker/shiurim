@@ -16,7 +16,7 @@ export async function usesTranscriptsFolder(folderId: string): Promise<boolean> 
 }
 
 /** Moves every .md/.txt transcript of those series into the "transcripciones" subfolder of its folder (created when missing). Safe to run again. */
-export async function moveTranscriptsToSubfolders(log: (m: string) => void): Promise<{ moved: number; folders: number; failed: number }> {
+export async function moveTranscriptsToSubfolders(log: (m: string) => void, match: (name: string) => boolean = isTranscriptFile): Promise<{ moved: number; folders: number; failed: number }> {
   let moved = 0, folders = 0, failed = 0;
   for (const root of transcriptsRoots()) {
     const stack = [root];
@@ -24,7 +24,7 @@ export async function moveTranscriptsToSubfolders(log: (m: string) => void): Pro
       const cur = stack.pop()!;
       const kids = await drive.listChildren(cur);
       for (const k of kids) if (drive.isFolder(k) && !isTranscriptsFolder(k)) stack.push(k.id);
-      const files = kids.filter((k) => !drive.isFolder(k) && isTranscriptFile(k.name));
+      const files = kids.filter((k) => !drive.isFolder(k) && match(k.name));
       if (!files.length) continue;
       const sub = kids.find(isTranscriptsFolder)?.id ?? (await drive.ensureChildFolder(cur, TRANSCRIPTS_FOLDER));
       folders++;

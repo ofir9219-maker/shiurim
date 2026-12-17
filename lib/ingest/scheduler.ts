@@ -83,7 +83,16 @@ class Scheduler {
       const r = await moveTranscriptsToSubfolders(log);
       log(`transcripciones: ${r.moved} archivo(s) movidos a «transcripciones» en ${r.folders} carpeta(s)${r.failed ? `, ${r.failed} fallaron (se reintenta al reiniciar)` : ""}`);
       if (!r.failed) addMigration("transcripts-subfolder");
-    })().catch((e) => log(`transcripciones: ${(e as Error).message}`));
+    })().then(async () => {
+      // one time: the site's timed transcript (<name>.json) of Berajot and Likute goes to that subfolder too
+      const { hasMigration, addMigration } = await import("../center/collections");
+      if (hasMigration("transcripts-subfolder-json") || !drive.driveConnected()) return;
+      const { moveTranscriptsToSubfolders } = await import("../center/transcripts");
+      const { isTranscriptJson } = await import("../center/transcripts-folder");
+      const r = await moveTranscriptsToSubfolders(log, isTranscriptJson);
+      log(`transcripciones json: ${r.moved} archivo(s) .json movidos a «transcripciones» en ${r.folders} carpeta(s)${r.failed ? `, ${r.failed} fallaron (se reintenta al reiniciar)` : ""}`);
+      if (!r.failed) addMigration("transcripts-subfolder-json");
+    }).catch((e) => log(`transcripciones: ${(e as Error).message}`));
     // published series: make sure every finished class has its audio in R2 (classes finished while the series was unpublished never got it)
     void (async () => {
       const { mirrorCollectionAudio } = await import("../center/mirror");
@@ -162,7 +171,7 @@ class Scheduler {
         for (const cand of cands) {
           const f = cand.file;
           if (known.has(f.id)) { delete s.seen[f.id]; continue; }
-          if (cand.hasJson) continue; // already has our <name>.json next to it
+          if (cand.hasJson) continue; // already has our <name>.json next to it (or in its "transcripciones" subfolder)
           const size = Number(f.size || 0);
           if (!size || !observeFile(s.seen, f.id, size)) { unstable++; continue; }
           const it = this.makeItem(cand);

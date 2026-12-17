@@ -195,7 +195,7 @@ async function stepRename(c: Ctx, it: Item) {
   if (meta.name !== newName) { await drive.renameFile(it.id, newName); addLog(it, `audio renombrado: ${meta.name} → ${newName}`); rl(it.id, "audio", meta.name, newName); }
   invalidateChildren(folder);
   // md + json: reuse same-name companions (e.g. a Plaud .md, or the files of a previous run), renaming them with the audio; content is always replaced
-  // series with a "transcripciones" subfolder (Berajot, Likute): the .md lives there (an old one next to the audio is moved in); the .json stays next to the audio
+  // series with a "transcripciones" subfolder (Berajot, Likute): the .md and the .json live there (an old one next to the audio is moved in)
   const files = await drive.listChildren(folder);
   let subId = files.find(isTranscriptsFolder)?.id;
   const subFiles = subId ? await drive.listChildren(subId) : [];
@@ -204,8 +204,8 @@ async function stepRename(c: Ctx, it: Item) {
   const n1 = (n: string) => n.normalize("NFC").trim();
   const companion = async (ext: "md" | "json", content: string, mime: string, prevId?: string) => {
     const want = `${base}.${ext}`;
-    const inSub = ext === "md" && useSub;
-    const pool = [...files.map((f) => ({ f, where: folder })), ...(ext === "md" ? subFiles.map((f) => ({ f, where: subId! })) : [])];
+    const inSub = useSub;
+    const pool = [...files.map((f) => ({ f, where: folder })), ...subFiles.map((f) => ({ f, where: subId! }))];
     const pick = (ok: (f: drive.DriveFile) => boolean) => pool.find((x) => !drive.isFolder(x.f) && ok(x.f));
     const old = pick((f) => f.name === want) ?? pick((f) => f.id === prevId) ?? pick((f) => new RegExp(`\\.${ext}$`, "i").test(f.name) && !/\.ai(\.|$)/i.test(f.name) && [curBase, oldBase].some((b) => n1(baseOf(f.name)) === n1(b)));
     if (old) {

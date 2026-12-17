@@ -47,9 +47,9 @@ export async function walkAudio(folderId: string, path: string[], o: { skipColle
     const cur = stack.pop()!;
     const kids = o.cached ? await childrenCached(cur.id) : await drive.listChildren(cur.id);
     const key = (n: string) => n.replace(/\.[A-Za-z0-9]{2,5}$/, "").normalize("NFC").toLowerCase();
-    const jsons = new Set(kids.filter((k) => /\.json$/i.test(k.name) && !/\.ai(\.|$)/i.test(k.name)).map((k) => key(k.name)));
     const tsub = kids.find(isTranscriptsFolder);
     const tkids = tsub ? (o.cached ? await childrenCached(tsub.id) : await drive.listChildren(tsub.id)) : [];
+    const jsons = new Set([...kids, ...tkids].filter((k) => /\.json$/i.test(k.name) && !/\.ai(\.|$)/i.test(k.name)).map((k) => key(k.name)));
     const mds = new Set([...kids, ...tkids].filter((k) => /\.md$/i.test(k.name)).map((k) => key(k.name)));
     for (const k of kids) {
       if (drive.isFolder(k)) { if (!isTranscriptsFolder(k) && cur.path.length < 14 && !(o.skipCollections && colls.has(k.id))) stack.push({ id: k.id, path: [...cur.path, k.id] }); }

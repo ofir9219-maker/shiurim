@@ -50,9 +50,9 @@ async function listOp(url: URL) {
   const inv = new Set(allInventory().map((i) => i.id));
   const dur = cachedDurations(); const undoable = undoableSet();
   const key = (n: string) => n.replace(/\.[A-Za-z0-9]{2,5}$/, "").normalize("NFC").toLowerCase();
-  const jsons = new Set(kids.filter((k) => /\.json$/i.test(k.name) && !/\.ai(\.|$)/i.test(k.name)).map((k) => key(k.name)));
   const tsub = kids.find(isTranscriptsFolder);
   const tkids = tsub ? await childrenCached(tsub.id) : [];
+  const jsons = new Set([...kids, ...tkids].filter((k) => /\.json$/i.test(k.name) && !/\.ai(\.|$)/i.test(k.name)).map((k) => key(k.name)));
   const mds = new Set([...kids, ...tkids].filter((k) => /\.md$/i.test(k.name)).map((k) => key(k.name)));
   const q = (url.searchParams.get("q") || "").toLowerCase();
   const rows = kids.filter((k) => (!foldersOnly || drive.isFolder(k)) && (!q || k.name.toLowerCase().includes(q))).map((k) => {
