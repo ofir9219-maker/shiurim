@@ -24,6 +24,16 @@ const QUALITIES: Record<Quality, { label: string; w: number; h: number; bps: num
   "1080": { label: "Alta (1080p)", w: 1920, h: 1080, bps: 5_000_000, perHour: "≈ 2.2 GB por hora" },
 };
 const PREFS_KEY = "grabadora:prefs";
+/** Camera choice and zoom per camera, kept between visits. */
+const CAM_KEY = "grabadora:cam";
+type Facing = "user" | "environment";
+type CamPrefs = { facing?: Facing; zoom?: Partial<Record<Facing, number>> };
+type Range = { min: number; max: number; step: number };
+/** What the camera lets the page change (Safari on iPad: zoom on both cameras, light on the back one). */
+type CamCaps = { zoom?: Range; torch?: boolean; focus?: Range; focusModes?: string[] };
+const ZOOM_MAX = 5; // more than this is only a blurry crop
+const ZOOM_STEPS = [1, 1.5, 2, 3];
+const fmtZoom = (z: number) => `${(Math.round(z * 10) / 10).toString().replace(".", ",")}×`;
 const fmtBytes = (b: number) => b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`;
 const HIDDEN_KEY = "grabadora:hidden";
 const CUR_KEY = "grabadora:current", OPS_KEY = "grabadora:ops", AUTH_KEY = "grabadora:auth", LIST_KEY = "grabadora:list";
@@ -75,6 +85,10 @@ export default function Recorder() {
   const [kind, setKind] = useState<"audio" | "video">("audio"); const [quality, setQuality] = useState<Quality>("720");
   const [isVideo, setIsVideo] = useState(false); const [full, setFull] = useState(false);
   const preview = useRef<HTMLVideoElement | null>(null); const streamQ = useRef<Quality | undefined>(undefined);
+  const [facing, setFacing] = useState<Facing>("user"); const facingRef = useRef<Facing>("user"); const streamFacing = useRef<Facing | undefined>(undefined);
+  const [caps, setCaps] = useState<CamCaps | null>(null); const [zoom, setZoom] = useState(1); const [torch, setTorch] = useState(false);
+  const [focusAuto, setFocusAuto] = useState(true); const [focusDist, setFocusDist] = useState(0);
+  const pinch = useRef<{ d: number; z: number } | null>(null); const zoomWant = useRef<number | null>(null); const zoomBusy = useRef(false);
   const [msg, setMsg] = useState(""); const [warn, setWarn] = useState("");
   const [pw, setPw] = useState(""); const [title, setTitle] = useState("");
   const [pos, setPos] = useState(0); const [len, setLen] = useState(0);
@@ -216,14 +230,16 @@ export default function Recorder() {
   const getStream = async (q?: Quality) => {
     const s0 = stream.current;
     const wantVideo = !!q, hasVideo = !!s0?.getVideoTracks().length;
-    if (s0 && wantVideo === hasVideo && (!wantVideo || streamQ.current === q) && s0.getAudioTracks().some((t) => t.readyState === "live" && !t.muted) && (!wantVideo || s0.getVideoTracks().some((t) => t.readyState === "live"))) { showPreview(s0); return s0; }
+    if (s0 && wantVideo === hasVideo && (!wantVideo || (streamQ.current === q && streamFacing.current === facingRef.current)) && s0.getAudioTracks().some((t) => t.readyState === "live" && !t.muted) && (!wantVideo || s0.getVideoTracks().some((t) => t.readyState === "live"))) { showPreview(s0); return s0; }
     s0?.getTracks().forEach((t) => t.stop());
     const Q = q ? QUALITIES[q] : null;
     const s = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true, channelCount: 1 },
-      ...(Q ? { video: { facingMode: "user", width: { ideal: Q.w }, height: { ideal: Q.h }, frameRate: { ideal: 30 } } } : {}),
+      ...(Q ? { video: { facingMode: { ideal: facingRef.current }, width: { ideal: Q.w }, height: { ideal: Q.h }, frameRate: { ideal: 30 } } } : {}),
     });
     showPreview(s);
+    streamFacing.current = Q ? facingRef.current : undefined;
+    void setupCamera(s);
     s.getAudioTracks().forEach((t) => { t.onended = () => onMicLost(); });
     stream.current = s; streamQ.current = q; meter(s); return s;
   };
@@ -232,6 +248,74 @@ export default function Recorder() {
     const v = preview.current; if (!v) return;
     if (s.getVideoTracks().length) { if (v.srcObject !== s) { v.srcObject = s; void v.play().catch(() => {}); } } else v.srcObject = null;
   };
+
+  /** Read what this camera can change and put back the zoom he left last time. */
+  const setupCamera = async (s: MediaStream) => {
+    const t = s.getVideoTracks()[0];
+    if (!t) { setCaps(null); return; }
+    const c = (typeof t.getCapabilities === "function" ? t.getCapabilities() : {}) as Record<string, unknown>;
+    const rng = (v: unknown): Range | undefined => {
+      const r = v as { min?: number; max?: number; step?: number } | undefined;
+      return r && typeof r.min === "number" && typeof r.max === "number" && r.max > r.min ? { min: r.min, max: r.max, step: r.step || 0.1 } : undefined;
+    };
+    const z = rng(c.zoom);
+    const next: CamCaps = {
+      zoom: z ? { ...z, max: Math.min(z.max, Math.max(z.min + 0.5, ZOOM_MAX)) } : undefined,
+      torch: Array.isArray(c.torch) ? c.torch.includes(true) : c.torch === true,
+      focus: rng(c.focusDistance),
+      focusModes: Array.isArray(c.focusMode) ? (c.focusMode as string[]) : undefined,
+    };
+    setCaps(next); setTorch(false); setFocusAuto(true);
+    if (next.focusModes?.includes("continuous")) await t.applyConstraints({ advanced: [{ focusMode: "continuous" } as MediaTrackConstraintSet] }).catch(() => {});
+    if (next.focus) setFocusDist((t.getSettings() as { focusDistance?: number }).focusDistance ?? next.focus.min);
+    const saved = ls.get<CamPrefs>(CAM_KEY, {}).zoom?.[facingRef.current];
+    if (next.zoom) {
+      const want = saved && saved >= next.zoom.min && saved <= next.zoom.max ? saved : next.zoom.min;
+      setZoom(want); if (want !== ((t.getSettings() as { zoom?: number }).zoom ?? next.zoom.min)) applyZoom(want, false, t, next.zoom);
+    } else setZoom(1);
+  };
+
+  /** Zoom the camera itself, so the recording is closer too (not only the picture on screen). Calls are queued so a slide stays smooth. */
+  const applyZoom = (z: number, save = true, track?: MediaStreamTrack, range?: Range) => {
+    const r = range ?? caps?.zoom ?? null; const t = track ?? stream.current?.getVideoTracks()[0];
+    const v = r ? Math.min(r.max, Math.max(r.min, z)) : z;
+    setZoom(v); zoomWant.current = v;
+    if (save) { const p = ls.get<CamPrefs>(CAM_KEY, {}); ls.set(CAM_KEY, { ...p, zoom: { ...p.zoom, [facingRef.current]: v } }); }
+    if (!t || zoomBusy.current) return;
+    const run = async () => {
+      zoomBusy.current = true;
+      try {
+        while (zoomWant.current != null) { const w = zoomWant.current; zoomWant.current = null; await t.applyConstraints({ advanced: [{ zoom: w } as MediaTrackConstraintSet] }).catch(() => {}); }
+      } finally { zoomBusy.current = false; }
+    };
+    void run();
+  };
+
+  const switchCamera = () => {
+    if (cur.current) return; // never in the middle of a recording
+    const f: Facing = facingRef.current === "user" ? "environment" : "user";
+    facingRef.current = f; setFacing(f); setCaps(null);
+    ls.set(CAM_KEY, { ...ls.get<CamPrefs>(CAM_KEY, {}), facing: f });
+    if (kind === "video") getStream(quality).catch((e) => setMsg((e as Error).message));
+  };
+
+  const setLight = (on: boolean) => {
+    const t = stream.current?.getVideoTracks()[0]; if (!t) return;
+    setTorch(on); void t.applyConstraints({ advanced: [{ torch: on } as MediaTrackConstraintSet] }).catch(() => setTorch(false));
+  };
+
+  const setFocus = (auto: boolean, d?: number) => {
+    const t = stream.current?.getVideoTracks()[0]; if (!t) return;
+    setFocusAuto(auto); if (d != null) setFocusDist(d);
+    const c = auto ? { focusMode: "continuous" } : { focusMode: "manual", ...(d != null ? { focusDistance: d } : {}) };
+    void t.applyConstraints({ advanced: [c as MediaTrackConstraintSet] }).catch(() => {});
+  };
+
+  /** Two fingers on the picture: pinch to zoom, like the Camera app. */
+  const pinchDist = (e: React.TouchEvent) => Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+  const onPinchStart = (e: React.TouchEvent) => { if (e.touches.length === 2 && caps?.zoom) pinch.current = { d: pinchDist(e), z: zoom }; };
+  const onPinchMove = (e: React.TouchEvent) => { const p = pinch.current; if (!p || e.touches.length !== 2) return; applyZoom(Math.round(p.z * (pinchDist(e) / p.d) * 10) / 10); };
+  const onPinchEnd = () => { pinch.current = null; };
 
   const onMicLost = () => {
     void stopTake().catch(() => {});
@@ -441,6 +525,8 @@ export default function Recorder() {
     setHidden(ls.get<string[]>(HIDDEN_KEY, []));
     const pf = ls.get<{ kind?: "audio" | "video"; quality?: Quality }>(PREFS_KEY, {});
     if (pf.quality && QUALITIES[pf.quality]) setQuality(pf.quality); // always opens in audio mode
+    const cp = ls.get<CamPrefs>(CAM_KEY, {});
+    if (cp.facing === "user" || cp.facing === "environment") { facingRef.current = cp.facing; setFacing(cp.facing); }
     const away = () => {
       if (document.visibilityState === "visible" || cur.current) return;
       stream.current?.getTracks().forEach((t) => t.stop()); stream.current = null;
@@ -484,7 +570,7 @@ export default function Recorder() {
   const camIdle = !active && mode !== "loading" && mode !== "login" && kind === "video";
   useEffect(() => {
     if (!camIdle) {
-      if (!active && kind === "audio" && stream.current?.getVideoTracks().length) { stream.current.getTracks().forEach((t) => t.stop()); stream.current = null; }
+      if (!active && kind === "audio" && stream.current?.getVideoTracks().length) { stream.current.getTracks().forEach((t) => t.stop()); stream.current = null; setCaps(null); }
       if (!active && kind === "audio") setFull(false);
       return;
     }
@@ -609,9 +695,34 @@ export default function Recorder() {
         <section className="grab-main">
           {((active && isVideo) || camIdle) && (
             <div className={`grab-cam ${full ? "full" : ""}`}>
-              <video ref={(v) => { preview.current = v; if (v && stream.current) showPreview(stream.current); }} className="grab-preview" muted playsInline autoPlay style={{ display: mode === "paused" ? "none" : undefined }} />
-              {mode === "paused" && <video ref={review} className="grab-preview review" playsInline preload="auto" />}
-              {!full && <button className="grab-btn small-btn" onClick={() => setFull(true)}>Pantalla completa</button>}
+              <div className="grab-view">
+                <video ref={(v) => { preview.current = v; if (v && stream.current) showPreview(stream.current); }} className={`grab-preview ${facing === "environment" ? "rear" : ""}`} muted playsInline autoPlay style={{ display: mode === "paused" ? "none" : undefined }}
+                  onTouchStart={onPinchStart} onTouchMove={onPinchMove} onTouchEnd={onPinchEnd} onTouchCancel={onPinchEnd} />
+                {mode === "paused" && <video ref={review} className="grab-preview review" playsInline preload="auto" />}
+                {mode !== "paused" && caps?.zoom && <span className="grab-zoomtag">{fmtZoom(zoom)}</span>}
+              </div>
+              {mode !== "paused" && (
+                <div className={`grab-camctl ${full ? "on-full" : ""}`}>
+                  {caps?.zoom && (<>
+                    <div className="grab-zoomsteps" role="group" aria-label="Acercar">
+                      {ZOOM_STEPS.filter((z) => z >= caps.zoom!.min - 0.01 && z <= caps.zoom!.max + 0.01).map((z) => (
+                        <button key={z} className={Math.abs(zoom - z) < 0.05 ? "on" : ""} onClick={() => applyZoom(z)}>{fmtZoom(z)}</button>
+                      ))}
+                    </div>
+                    <input className="grab-zoom" type="range" min={caps.zoom.min} max={caps.zoom.max} step={0.1} value={zoom} onChange={(e) => applyZoom(Number(e.target.value))} aria-label="Zoom" />
+                  </>)}
+                  <div className="grab-row tight">
+                    {!active && <button className="grab-btn small-btn" onClick={switchCamera}>{facing === "user" ? "Usar cámara de atrás" : "Usar cámara de enfrente"}</button>}
+                    {caps?.torch && <button className={`grab-btn small-btn ${torch ? "primary" : ""}`} onClick={() => setLight(!torch)}>{torch ? "Apagar luz" : "Prender luz"}</button>}
+                    {caps?.focus && <button className={`grab-btn small-btn ${focusAuto ? "primary" : ""}`} onClick={() => setFocus(!focusAuto, focusAuto ? focusDist : undefined)}>{focusAuto ? "Enfoque automático" : "Enfoque a mano"}</button>}
+                    {!full && <button className="grab-btn small-btn" onClick={() => setFull(true)}>Pantalla completa</button>}
+                  </div>
+                  {caps?.focus && !focusAuto && <input className="grab-zoom" type="range" min={caps.focus.min} max={caps.focus.max} step={caps.focus.step} value={focusDist} onChange={(e) => setFocus(false, Number(e.target.value))} aria-label="Enfoque" />}
+                  {caps && !caps.zoom && <p className="grab-hint">Esta cámara no deja acercar desde la página.</p>}
+                  {!full && !active && (caps?.zoom || facing === "user") && <p className="grab-hint">{caps?.zoom ? "Con dos dedos sobre la imagen también puedes acercar. " : ""}{facing === "user" ? "La cámara de atrás enfoca sola y se ve más nítida." : ""}</p>}
+                </div>
+              )}
+              {mode === "paused" && !full && <button className="grab-btn small-btn" onClick={() => setFull(true)}>Pantalla completa</button>}
               {full && (
                 <div className="grab-fsbar">
                   <span className={`grab-fsclock ${mode === "recording" ? "on" : ""}`}>{active ? fmtTenths(pos) : "00:00"}</span>
@@ -778,7 +889,24 @@ const CSS = `
 .grab-viewer-body video{width:100%;max-height:100%;background:#000}
 .grab-viewer-body audio{margin:24px auto}
 .grab-viewer-body pre{white-space:pre-wrap;font:16px/1.6 inherit;font-family:inherit;padding:16px 20px;margin:0;width:100%}
-.grab-preview.review{transform:none}
+.grab-preview.review,.grab-preview.rear{transform:none}
+.grab-view{position:relative;max-width:560px;margin:0 auto}
+.grab-view .grab-preview{touch-action:pan-x pan-y}
+.grab-cam.full .grab-zoomtag{display:none}
+.grab-zoomtag{position:absolute;top:10px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.55);color:#fff;border-radius:999px;padding:3px 10px;font-size:.85rem;font-variant-numeric:tabular-nums;pointer-events:none}
+.grab-camctl{max-width:560px;margin:0 auto 6px;display:grid;gap:6px;justify-items:center}
+.grab-zoomsteps{display:inline-flex;gap:6px;background:rgba(0,0,0,.06);border-radius:999px;padding:4px}
+.grab-zoomsteps button{border:0;background:transparent;color:var(--ink,#15223f);border-radius:999px;min-width:46px;height:36px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer}
+.grab-zoomsteps button.on{background:var(--ink,#15223f);color:var(--on-ink,#fff)}
+.grab-zoom{width:100%;max-width:420px;height:32px;accent-color:var(--ink,#15223f)}
+.grab-row.tight{margin:2px 0;gap:8px}
+.grab-camctl.on-full{position:absolute;top:0;left:0;right:0;max-width:none;margin:0;padding:calc(12px + env(safe-area-inset-top)) 16px 18px;background:linear-gradient(rgba(0,0,0,.6),transparent);z-index:2}
+.grab-camctl.on-full .grab-zoomsteps{background:rgba(0,0,0,.45)}
+.grab-camctl.on-full .grab-zoomsteps button{color:#fff}
+.grab-camctl.on-full .grab-zoomsteps button.on{background:#fff;color:#000}
+.grab-camctl.on-full .grab-zoom{accent-color:#fff}
+.grab-camctl.on-full .grab-hint{color:#fff}
+.grab-cam.full .grab-view{flex:1;max-width:none;width:100%;height:100%;margin:0;display:flex}
 .grab-cam.full{position:fixed;inset:0;z-index:50;background:#000;margin:0;display:flex;flex-direction:column}
 .grab-cam.full .grab-preview{flex:1;max-width:none;width:100%;height:100%;border-radius:0;aspect-ratio:auto;object-fit:contain;margin:0}
 .grab-fsbar{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;gap:16px;padding:16px 16px calc(16px + env(safe-area-inset-bottom));background:linear-gradient(transparent,rgba(0,0,0,.65))}
