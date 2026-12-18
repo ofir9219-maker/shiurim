@@ -63,6 +63,11 @@ export const GRABADORA_TOOLS = [
     inputSchema: { type: "object", required: ["id", "estado"], properties: { id: { type: "string" }, estado: { type: "string", enum: ["procesada", "lista", "reintentar"] }, nota: { type: "string" }, titulo: { type: "string" }, resumen: { type: "string", description: "Puntos de la clase para el correo, en hebreo, uno por línea (3 a 6). Sin saludo ni firma." } } },
   },
   {
+    name: "grabadora_correo_a_ofir",
+    description: "Vuelve a mandar el correo de una clase SOLO a Ofir (la cuenta dueña del script de Gmail), con el mismo diseño y adjuntos, sin tocar las listas, sin compartir en Drive y sin cambiar el estado del correo de la clase. Úsala solo cuando Ofir lo pide. Espera hasta ~50 s y dice cómo quedó; si sigue mandándose, revisa con grabadora_obtener.",
+    inputSchema: { type: "object", required: ["id", "confirmar"], properties: { id: { type: "string" }, confirmar: { type: "boolean", description: "Debe ser true." } } },
+  },
+  {
     name: "grabadora_correo_listas",
     description: "Listas de correo de las clases (las mismas de Admin > Correos): a quién manda el sitio el correo de cada clase, por serie o carpeta de Drive (manda la carpeta más cercana a la clase; si ninguna tiene lista, la general). Solo lee.",
     inputSchema: { type: "object", properties: {} },
@@ -79,7 +84,7 @@ const line = (r: Rec) => [
   `${r.id}  [${r.status}]`, r.video ? `VIDEO ${r.video.quality}p (solo Drive, nunca al sitio)${r.video.drive ? `, video en Drive: ${r.video.drive}` : ""}${r.video.driveNames?.length ? ` (${r.video.driveNames.join(", ")})` : ""}${r.video.driveError ? `, error del video: ${r.video.driveError}` : ""}` : null, `inicio: ${local(r.createdAt)}`, r.endedAt ? `fin: ${local(r.endedAt)}` : null,
   r.durationMs ? `duración: ${fmtMs(r.durationMs)}` : null, r.title ? `título: ${r.title}` : null,
   r.folderName ? `carpeta: ${r.folderName}` : null,
-  r.correo ? `correo: ${correoEnCurso(r.id) ? "enviando" : r.correo.estado}${r.correo.enviadoAt ? ` (salió ${local(r.correo.enviadoAt)} a ${r.correo.para?.length ?? 0}, lista ${r.correo.lista}, audio ${r.correo.audio === "adjunto" ? "adjunto" : "por enlace"}${r.correo.noCompartido?.length ? `, sin compartir en Drive: ${r.correo.noCompartido.length}` : ""})` : ""}${r.correo.estado === "error" && r.correo.error ? `: ${r.correo.error}` : ""}` : null, r.driveName ? `archivo: ${r.driveName}` : null, r.nota ? `nota: ${r.nota}` : null, r.error ? `error: ${r.error}` : null,
+  r.correo ? `correo: ${correoEnCurso(r.id) ? "enviando" : r.correo.estado}${r.correo.enviadoAt ? ` (salió ${local(r.correo.enviadoAt)} a ${r.correo.para?.length ?? 0}, lista ${r.correo.lista}, audio ${r.correo.audio === "adjunto" ? "adjunto" : "por enlace"}${r.correo.noCompartido?.length ? `, sin compartir en Drive: ${r.correo.noCompartido.length}` : ""})` : ""}${r.correo.estado === "error" && r.correo.error ? `: ${r.correo.error}` : ""}` : null, r.correoOfir ? `correo a Ofir: ${r.correoOfir.estado} ${local(r.correoOfir.at)}${r.correoOfir.error ? `: ${r.correoOfir.error}` : ""}` : null, r.driveName ? `archivo: ${r.driveName}` : null, r.nota ? `nota: ${r.nota}` : null, r.error ? `error: ${r.error}` : null,
 ].filter(Boolean).join(" · ");
 
 export async function callGrabadoraTool(name: string, args: Record<string, unknown>) {
@@ -205,6 +210,18 @@ export async function callGrabadoraTool(name: string, args: Record<string, unkno
         console.log(`grabadora: archivo de Drive ${r.definitivo ? "borrado para siempre" : "a la papelera"}: ${r.name}`);
         return text(r.definitivo ? `Borrado para siempre: ${r.name}.` : `A la papelera: ${r.name} (se puede recuperar 30 días).`);
       } catch (e) { return text(`No se pudo borrar: ${(e as Error).message}`, true); }
+    }
+    case "grabadora_correo_a_ofir": {
+      const id = typeof args.id === "string" ? args.id.trim() : "";
+      if (!id || args.confirmar !== true) return text("Falta id o confirmar=true.", true);
+      const r = getRec(id); if (!r) return text("No encontrada.", true);
+      if (!correoConfigurado()) return text("El correo del sitio no está configurado (falta CORREO_WEBHOOK).", true);
+      const falta = faltaParaCorreo(r); if (falta) return text(`Todavía no: ${falta}.`, true);
+      if (correoEnCurso(id)) return text("Ya se está mandando un correo de esta clase.", true);
+      const envio = enviarCorreoClase(id, { soloOfir: true }).catch((e) => ({ estado: "error" as const, at: new Date().toISOString(), error: (e as Error).message }));
+      const c = await Promise.race([envio, new Promise<null>((res) => setTimeout(() => res(null), 50_000))]);
+      if (!c) return text("Se está mandando solo a Ofir; revisa en un momento con grabadora_obtener (línea «correo a Ofir»).");
+      return text(c.estado === "enviado" ? `Mandado solo a Ofir (${c.adjuntos?.join(", ") ?? "sin adjuntos"}; audio ${c.audio === "adjunto" ? "adjunto" : "por enlace"}).` : `No salió: ${c.error ?? c.estado}`, c.estado !== "enviado");
     }
     case "grabadora_correo_listas": {
       const l = getListas();

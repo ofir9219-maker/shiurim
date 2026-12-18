@@ -35,6 +35,14 @@ export function partesDelNombre(nombre: string): { n?: string; temas?: string } 
 }
 const sinExt = (n: string) => n.replace(/\.(m4a|mp3|mp4|pdf|webm|ogg)$/i, "").trim();
 
+/** Argumentos de ffmpeg con el título (nombre de la clase) y el álbum (carpeta) del MP3 del correo, en ID3v2.3. */
+export function etiquetasAudio(r: Pick<Rec, "driveName" | "title" | "id" | "folderName">): string[] {
+  const limpio = (t: string) => t.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 200);
+  const a = ["-id3v2_version", "3", "-write_id3v1", "0", "-metadata", `title=${limpio(sinExt(r.driveName || r.title || r.id))}`];
+  if (r.folderName?.trim()) a.push("-metadata", `album=${limpio(r.folderName)}`);
+  return a;
+}
+
 /** Tasa de bits (kbps) para que el audio quepa junto a los PDF; null = no cabe, va por enlace. */
 export function kbpsPara(durMs: number, presupuesto: number): number | null {
   if (!durMs || presupuesto <= 0) return null;
@@ -91,7 +99,10 @@ const realDeps: Deps = {
       fs.writeFileSync(src, buf);
       const bin = await ffmpegBin();
       const code = await new Promise<number>((res, rej) => {
-        const p = spawn(bin, ["-v", "error", "-y", "-i", src, "-vn", "-ac", "1", "-ar", kbps <= 24 ? "16000" : "22050", "-b:a", `${kbps}k`, out], { stdio: "ignore" });
+        // Etiquetas ID3v2.3 (texto en UTF-16, que leen bien iPhone, iPad y Windows): sin ellas algunos reproductores
+        // muestran el nombre del audio como "????". Se quitan las etiquetas que traiga el original.
+        const p = spawn(bin, ["-v", "error", "-y", "-i", src, "-vn", "-map_metadata", "-1", "-ac", "1", "-ar", kbps <= 24 ? "16000" : "22050", "-b:a", `${kbps}k`,
+          ...etiquetasAudio(r), out], { stdio: "ignore" });
         p.on("error", rej); p.on("close", (c) => res(c ?? 1));
       });
       if (code !== 0) return null;
@@ -119,34 +130,39 @@ export async function planDelCorreo(r: Rec, d: Pick<Deps, "parents"> = realDeps)
   return { serie, l, ...destinatarios(cadena, l, cols) };
 }
 
-/** Manda el correo de una grabación. Una sola vez, salvo reenviar=true. Devuelve el estado guardado. */
-export async function enviarCorreoClase(id: string, opt: { reenviar?: boolean; deps?: Partial<Deps> } = {}): Promise<CorreoInfo> {
+/** Manda el correo de una grabación. Una sola vez, salvo reenviar=true. Devuelve el estado guardado.
+ *  soloOfir=true: lo manda solo a la cuenta dueña del script de Gmail (Ofir), sin listas ni compartir en Drive, y no
+ *  cambia el estado del correo de la clase (queda en r.correoOfir). Sirve para revisar o reenviarle a él una clase. */
+export async function enviarCorreoClase(id: string, opt: { reenviar?: boolean; soloOfir?: boolean; deps?: Partial<Deps> } = {}): Promise<CorreoInfo> {
   const d: Deps = { ...realDeps, ...opt.deps };
   const r0 = getRec(id); if (!r0) throw new Error("grabación no encontrada");
   if (enCurso.has(id)) throw new Error("ya se está mandando");
   const prev = r0.correo;
-  if (prev?.enviadoAt && !opt.reenviar) throw new Error("el correo de esta clase ya salió; usa Reenviar");
+  const solo = !!opt.soloOfir;
+  if (prev?.enviadoAt && !opt.reenviar && !solo) throw new Error("el correo de esta clase ya salió; usa Reenviar");
   const falta = faltaParaCorreo(r0); if (falta) throw new Error(`No se puede mandar: ${falta}.`);
   if (!correoConfigurado()) throw new Error("El correo del sitio no está configurado (falta CORREO_WEBHOOK en Railway).");
   enCurso.add(id);
   const guardar = (c: CorreoInfo) => {
+    if (solo) { patchRec(id, { correoOfir: c }); return c; }
     const full: CorreoInfo = { ...c, enviadoAt: c.estado === "enviado" ? c.at : prev?.enviadoAt, veces: (prev?.veces ?? 0) + (c.estado === "enviado" ? 1 : 0) };
     patchRec(id, { correo: full }); return full;
   };
   guardar({ estado: "enviando", at: new Date().toISOString() });
   try {
     const r = r0;
-    const plan = await planDelCorreo(r, d);
-    if (!plan.l.confirmadas) throw new Error("Las listas de correo todavía no están confirmadas: revísalas y guárdalas en Admin > Correos.");
+    const plan0 = await planDelCorreo(r, d);
+    const dueño = d.dueño();
+    const plan = solo ? { ...plan0, para: [dueño || "ofir"], lista: "solo Ofir" } : plan0;
+    if (!solo && !plan.l.confirmadas) throw new Error("Las listas de correo todavía no están confirmadas: revísalas y guárdalas en Admin > Correos.");
     if (!plan.para.length) throw new Error(`La lista «${plan.lista}» está vacía.`);
     const nombre = sinExt(r.driveName || r.title || r.id);
     const docs = archivosDelCorreo(r);
 
     // Compartir en Drive como lector (sin aviso) con cada destinatario que no es el dueño.
-    const dueño = d.dueño();
     const noCompartido: string[] = [];
     const ids = [r.driveFileId!, ...docs.map((f) => f.driveId)];
-    for (const email of plan.para.filter((e) => e !== dueño)) for (const fid of ids) {
+    for (const email of (solo ? [] : plan.para.filter((e) => e !== dueño))) for (const fid of ids) {
       try { await d.compartir(fid, email); } catch (e) { console.error(`correo: no se pudo compartir con ${email}:`, (e as Error).message); if (!noCompartido.includes(email)) noCompartido.push(email); }
     }
 
@@ -172,7 +188,8 @@ export async function enviarCorreoClase(id: string, opt: { reenviar?: boolean; d
       serie, subserie: r.folderName && r.folderName !== serie ? r.folderName : undefined, titulo: nombre, puntos: puntosDe(r.resumen),
       urlPdf: enlace(pdf.driveId), urlAudio: enlace(r.driveFileId!), urlMareh: mareh ? enlace(mareh.driveId) : undefined,
     });
-    await d.mandar({ para: plan.para, asunto: nombre, texto, html, adjuntos, imagenes: [ICONO_PDF] });
+    // prueba=true: el script de Gmail lo manda solo a su propia cuenta, pase lo que pase con las listas.
+    await d.mandar({ para: plan.para, asunto: nombre, texto, html, adjuntos, imagenes: [ICONO_PDF], ...(solo ? { prueba: true } : {}) });
     console.log(`correo: clase «${nombre}» mandada a ${plan.para.length} (${plan.lista}), audio ${audio}`);
     return guardar({ estado: "enviado", at: new Date().toISOString(), para: plan.para, lista: plan.lista, adjuntos: adjuntos.map((a) => a.nombre), audio, ...(noCompartido.length ? { noCompartido } : {}) });
   } catch (e) {

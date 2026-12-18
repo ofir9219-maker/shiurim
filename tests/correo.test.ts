@@ -107,6 +107,24 @@ test("un reenvío que falla guarda el error sin borrar que ya había salido", as
   assert.equal(d.estado, "enviado"); assert.equal(d.veces, 2);
 });
 
+test("solo a Ofir: va como prueba al dueño, no comparte en Drive y no toca el estado del correo de la clase", async () => {
+  const antes = store.getRec(id)!.correo;
+  const log = { compartir: [] as string[], mandados: [] as Mensaje[] };
+  const c = await clase.enviarCorreoClase(id, { soloOfir: true, deps: fakeDeps(log) });
+  assert.equal(c.estado, "enviado", c.error ?? "");
+  assert.equal(log.mandados.length, 1);
+  assert.equal(log.mandados[0].prueba, true);
+  assert.deepEqual(log.mandados[0].para, ["dueno@example.com"]);
+  assert.deepEqual(log.compartir, []);
+  assert.deepEqual(store.getRec(id)!.correo, antes);
+  assert.equal(store.getRec(id)!.correoOfir!.estado, "enviado");
+});
+
+test("el MP3 del correo lleva título y carpeta en ID3v2.3", () => {
+  const a = clase.etiquetasAudio({ id: "x", driveName: "14. ברכות ה' ע''ב - אבא בנימין.m4a", folderName: "יסודות הלימוד" });
+  assert.deepEqual(a, ["-id3v2_version", "3", "-write_id3v1", "0", "-metadata", "title=14. ברכות ה' ע''ב - אבא בנימין", "-metadata", "album=יסודות הלימוד"]);
+});
+
 test("otra serie sin lista propia usa la lista general", async () => {
   upsertCollection({ folderId: "carpetaPerekJelek", name: "פרק חלק" });
   const id2 = "g20261217abcdef02";

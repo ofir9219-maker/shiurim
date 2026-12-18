@@ -26,6 +26,7 @@ export type Rec = {
   video?: VideoInfo;
   folderId?: string; folderName?: string; driveFileId?: string; driveName?: string; nota?: string; procesadaAt?: string;
   correo?: CorreoInfo;
+  correoOfir?: CorreoInfo; // último envío solo a Ofir (revisión o reenvío), aparte del correo a la lista
   resumen?: string; // mini resumen de los puntos de la clase, para el correo (lo pone Claude Duet al marcarla procesada)
   files?: RecFile[]; // PDF, mareh mekomot, transcripción… that Claude Duet made from it, to view and download on the iPad
 };
