@@ -35,15 +35,6 @@ export function partesDelNombre(nombre: string): { n?: string; temas?: string } 
 }
 const sinExt = (n: string) => n.replace(/\.(m4a|mp3|mp4|pdf|webm|ogg)$/i, "").trim();
 
-/** Nombre del MP3 adjunto, solo con letras latinas: el script de Gmail no garantiza que el nombre en hebreo llegue
- *  bien (en el iPad de Ofir salía como "????"). El título en hebreo va dentro del MP3 (ID3) y en el asunto. */
-export function nombreDelAudio(r: Pick<Rec, "createdAt">, nombre: string): string {
-  const n = partesDelNombre(nombre).n ?? nombre.match(/^\s*(\d+)\./)?.[1];
-  const f = new Date(r.createdAt);
-  const dia = isNaN(f.getTime()) ? "" : new Intl.DateTimeFormat("es-MX", { timeZone: "America/Mexico_City", day: "2-digit", month: "2-digit", year: "numeric" }).format(f).replace(/\//g, "-");
-  return `${["Clase", n, dia && `- ${dia}`].filter(Boolean).join(" ")}.mp3`;
-}
-
 /** Argumentos de ffmpeg con el título (nombre de la clase) y el álbum (carpeta) del MP3 del correo, en ID3v2.3. */
 export function etiquetasAudio(r: Pick<Rec, "driveName" | "title" | "id" | "folderName">): string[] {
   const limpio = (t: string) => t.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 200);
@@ -187,7 +178,7 @@ export async function enviarCorreoClase(id: string, opt: { reenviar?: boolean; s
     const k = kbpsPara(r.durationMs ?? 0, LIMITE_ADJUNTOS - usado);
     if (k) {
       const mp3 = await d.achicar(r, k);
-      if (mp3 && mp3.length + usado <= LIMITE_ADJUNTOS) { adjuntos.push({ nombre: nombreDelAudio(r, nombre), tipo: "audio/mpeg", datos: mp3 }); audio = "adjunto"; }
+      if (mp3 && mp3.length + usado <= LIMITE_ADJUNTOS) { adjuntos.push({ nombre: `${nombre}.mp3`, tipo: "audio/mpeg", datos: mp3 }); audio = "adjunto"; }
     }
     const enlaces = [{ etiqueta: "Audio", url: enlace(r.driveFileId!) }, ...docs.map((f) => ({ etiqueta: ETIQUETA[f.kind] ?? "PDF", url: enlace(f.driveId) }))];
     const texto = cuerpo({ titulo: nombre, resumen: r.resumen, enlaces });

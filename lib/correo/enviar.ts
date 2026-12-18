@@ -23,6 +23,10 @@ export function secretoCorreo(): string {
   return secreto;
 }
 
+/** El script de Gmail rompe los caracteres de 4 bytes (emojis como 🎧): llegaban como "������". En el HTML van como
+ *  entidad numérica (&#x1f3a7;), que el programa de correo dibuja bien. */
+export const entidadesFueraDeBMP = (html: string) => html.replace(/[\u{10000}-\u{10FFFF}]/gu, (c) => `&#x${c.codePointAt(0)!.toString(16)};`);
+
 /** Lo que Gmail acepta en un correo, contado sin la codificación base64. */
 export const LIMITE_ADJUNTOS = 17 * 1024 * 1024;
 
@@ -34,7 +38,7 @@ export async function mandar(m: Mensaje, f: typeof fetch = fetch): Promise<{ ok:
   const total = (m.adjuntos ?? []).reduce((a, x) => a + x.datos.length, 0);
   if (total > LIMITE_ADJUNTOS) throw new Error("los adjuntos pesan demasiado para Gmail");
   const body = JSON.stringify({
-    secreto, para: m.para, asunto: m.asunto, texto: m.texto, html: m.html, prueba: !!m.prueba,
+    secreto, para: m.para, asunto: m.asunto, texto: m.texto, html: m.html && entidadesFueraDeBMP(m.html), prueba: !!m.prueba,
     adjuntos: (m.adjuntos ?? []).map((a) => ({ nombre: a.nombre, tipo: a.tipo, base64: a.datos.toString("base64") })),
     imagenes: m.imagenes ?? [],
   });
