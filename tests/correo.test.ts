@@ -81,7 +81,7 @@ test("manda a la lista de la serie, con PDF y mareh adjuntos, sin la transcripci
   const m = log.mandados[0];
   assert.deepEqual(m.para, ["dueno@example.com", "isaac@example.com"]);
   assert.equal(m.asunto, "97. ברכות יג ע׳׳ב - וגנו אפרקיד");
-  assert.deepEqual(m.adjuntos!.map((a) => a.nombre), ["97.pdf", "מראה מקומות 97.pdf", "97. ברכות יג ע׳׳ב - וגנו אפרקיד.mp3"]);
+  assert.deepEqual(m.adjuntos!.map((a) => a.nombre), ["97.pdf", "מראה מקומות 97.pdf", `Clase 97 - ${new Intl.DateTimeFormat("es-MX", { timeZone: "America/Mexico_City", day: "2-digit", month: "2-digit", year: "numeric" }).format(new Date(store.getRec(id)!.createdAt)).replace(/\//g, "-")}.mp3`]);
   assert.doesNotMatch(m.texto, /TXT|97\.md/);
   assert.match(m.texto, /Maamar: https:\/\/drive\.google\.com\/file\/d\/PDF\//);
   assert.match(m.texto, /מראה מקומות: https:\/\/drive\.google\.com\/file\/d\/MAREH\//);
@@ -126,6 +126,15 @@ test("CORREO_A_OFIR manda una sola vez por id", async () => {
   assert.equal(c?.estado, "enviado");
   assert.equal(await clase.enviarCorreoAOfirUnaVez(id, fakeDeps(log)), null);
   assert.equal(log.mandados.length, 1); assert.equal(log.mandados[0].prueba, true);
+  assert.equal((await clase.enviarCorreoAOfirUnaVez(`${id} 2`, fakeDeps(log)))?.estado, "enviado");
+  assert.equal(await clase.enviarCorreoAOfirUnaVez(`${id}  2`, fakeDeps(log)), null);
+  assert.equal(log.mandados.length, 2);
+});
+
+test("el MP3 adjunto se llama solo con letras latinas", () => {
+  assert.equal(clase.nombreDelAudio({ createdAt: "2026-12-18T18:09:00Z" }, "14. ברכות ה' ע''ב - אבא בנימין, המזיקין והאחדות"), "Clase 14 - 18-12-2026.mp3");
+  assert.equal(clase.nombreDelAudio({ createdAt: "2026-12-19T03:30:00Z" }, "שיעור בלי מספר"), "Clase - 18-12-2026.mp3");
+  assert.match(clase.nombreDelAudio({ createdAt: "x" }, "סתם"), /^[\x20-\x7e]+$/);
 });
 
 test("el MP3 del correo lleva título y carpeta en ID3v2.3", () => {

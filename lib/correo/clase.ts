@@ -35,6 +35,15 @@ export function partesDelNombre(nombre: string): { n?: string; temas?: string } 
 }
 const sinExt = (n: string) => n.replace(/\.(m4a|mp3|mp4|pdf|webm|ogg)$/i, "").trim();
 
+/** Nombre del MP3 adjunto, solo con letras latinas: el script de Gmail no garantiza que el nombre en hebreo llegue
+ *  bien (en el iPad de Ofir salía como "????"). El título en hebreo va dentro del MP3 (ID3) y en el asunto. */
+export function nombreDelAudio(r: Pick<Rec, "createdAt">, nombre: string): string {
+  const n = partesDelNombre(nombre).n ?? nombre.match(/^\s*(\d+)\./)?.[1];
+  const f = new Date(r.createdAt);
+  const dia = isNaN(f.getTime()) ? "" : new Intl.DateTimeFormat("es-MX", { timeZone: "America/Mexico_City", day: "2-digit", month: "2-digit", year: "numeric" }).format(f).replace(/\//g, "-");
+  return `${["Clase", n, dia && `- ${dia}`].filter(Boolean).join(" ")}.mp3`;
+}
+
 /** Argumentos de ffmpeg con el título (nombre de la clase) y el álbum (carpeta) del MP3 del correo, en ID3v2.3. */
 export function etiquetasAudio(r: Pick<Rec, "driveName" | "title" | "id" | "folderName">): string[] {
   const limpio = (t: string) => t.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 200);
@@ -178,7 +187,7 @@ export async function enviarCorreoClase(id: string, opt: { reenviar?: boolean; s
     const k = kbpsPara(r.durationMs ?? 0, LIMITE_ADJUNTOS - usado);
     if (k) {
       const mp3 = await d.achicar(r, k);
-      if (mp3 && mp3.length + usado <= LIMITE_ADJUNTOS) { adjuntos.push({ nombre: `${nombre}.mp3`, tipo: "audio/mpeg", datos: mp3 }); audio = "adjunto"; }
+      if (mp3 && mp3.length + usado <= LIMITE_ADJUNTOS) { adjuntos.push({ nombre: nombreDelAudio(r, nombre), tipo: "audio/mpeg", datos: mp3 }); audio = "adjunto"; }
     }
     const enlaces = [{ etiqueta: "Audio", url: enlace(r.driveFileId!) }, ...docs.map((f) => ({ etiqueta: ETIQUETA[f.kind] ?? "PDF", url: enlace(f.driveId) }))];
     const texto = cuerpo({ titulo: nombre, resumen: r.resumen, enlaces });
@@ -198,13 +207,16 @@ export async function enviarCorreoClase(id: string, opt: { reenviar?: boolean; s
   } finally { enCurso.delete(id); }
 }
 
-/** Para CORREO_A_OFIR: manda el correo de la clase solo a Ofir una vez por id (marca en STORAGE_DIR). */
-export async function enviarCorreoAOfirUnaVez(id: string, deps?: Partial<Deps>): Promise<CorreoInfo | null> {
+/** Para CORREO_A_OFIR="<id> [vez]": manda el correo de la clase solo a Ofir una vez por valor (marca en STORAGE_DIR).
+ *  Para volver a mandarla, cambia "vez" (p. ej. "g2026121865a45c0b 2"). */
+export async function enviarCorreoAOfirUnaVez(valor: string, deps?: Partial<Deps>): Promise<CorreoInfo | null> {
+  const clave = valor.trim().replace(/\s+/g, " ");
+  const id = clave.split(" ")[0];
   if (!/^g\d{8}[0-9a-f]{8}$/.test(id)) { console.error(`correo a Ofir: id inválido «${id}»`); return null; }
   const marca = path.join(STORAGE_DIR, "correo-a-ofir.json");
   const hechos = readJson<string[]>(marca, []);
-  if (hechos.includes(id)) return null;
-  writeJson(marca, [...hechos, id].slice(-50)); // se marca antes de mandar: nunca dos veces aunque se reinicie a medias
+  if (hechos.includes(clave)) return null;
+  writeJson(marca, [...hechos, clave].slice(-50)); // se marca antes de mandar: nunca dos veces aunque se reinicie a medias
   const c = await enviarCorreoClase(id, { soloOfir: true, deps });
   console.log(`correo a Ofir: clase ${id} ${c.estado}${c.error ? `: ${c.error}` : ""}${c.adjuntos ? ` (${c.adjuntos.join(", ")})` : ""}`);
   return c;
