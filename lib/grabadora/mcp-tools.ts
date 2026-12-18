@@ -60,7 +60,7 @@ export const GRABADORA_TOOLS = [
   {
     name: "grabadora_marcar",
     description: "Cambia el estado de una grabación: 'procesada' cuando ya está clasificada y lista (liga antes el PDF y el mareh con grabadora_adjuntar_archivo: al marcarla procesada, el sitio manda solo el correo de la clase a la lista de su carpeta que Ofir configuró en el admin; tú no mandas ese correo. Pasa 'resumen': los puntos que se tocaron, en hebreo, uno por línea (3 a 6 puntos cortos), que van en el correo bajo «נקודות השיעור»), 'lista' para devolverla a la bandeja. 'reintentar' vuelve a procesar una con error. Puede guardar una nota (por ejemplo, la duda que se le preguntó a Ofir).",
-    inputSchema: { type: "object", required: ["id", "estado"], properties: { id: { type: "string" }, estado: { type: "string", enum: ["procesada", "lista", "reintentar"] }, nota: { type: "string" }, titulo: { type: "string" }, resumen: { type: "string", description: "Puntos de la clase para el correo, en hebreo, uno por línea (3 a 6). Sin saludo ni firma." } } },
+    inputSchema: { type: "object", required: ["id", "estado"], properties: { id: { type: "string" }, estado: { type: "string", enum: ["procesada", "lista", "reintentar"] }, nota: { type: "string" }, titulo: { type: "string" }, resumen: { type: "string", description: "Puntos de la clase para el correo, en hebreo, uno por línea (3 a 6). Sin saludo ni firma." }, correo_a_ofir: { type: "boolean", description: "true: no cambia el estado; reenvía el correo de la clase solo a Ofir (igual que grabadora_correo_a_ofir). Solo si Ofir lo pide." } } },
   },
   {
     name: "grabadora_correo_a_ofir",
@@ -171,6 +171,9 @@ export async function callGrabadoraTool(name: string, args: Record<string, unkno
     }
     case "grabadora_marcar": {
       const r = getRec(id); if (!r) return text("Grabación no encontrada.", true);
+      // Por si el cliente aún no conoce grabadora_correo_a_ofir: grabadora_marcar con correo_a_ofir=true hace lo mismo
+      // y no cambia el estado de la grabación.
+      if (args.correo_a_ofir === true) return correoAOfir(id);
       const nota = typeof args.nota === "string" ? args.nota.slice(0, 1000) : undefined;
       const titulo = typeof args.titulo === "string" && args.titulo.trim() ? args.titulo.trim().slice(0, 200) : undefined;
       const resumen = typeof args.resumen === "string" && args.resumen.trim() ? args.resumen.trim().slice(0, 3000) : undefined;
@@ -214,14 +217,7 @@ export async function callGrabadoraTool(name: string, args: Record<string, unkno
     case "grabadora_correo_a_ofir": {
       const id = typeof args.id === "string" ? args.id.trim() : "";
       if (!id || args.confirmar !== true) return text("Falta id o confirmar=true.", true);
-      const r = getRec(id); if (!r) return text("No encontrada.", true);
-      if (!correoConfigurado()) return text("El correo del sitio no está configurado (falta CORREO_WEBHOOK).", true);
-      const falta = faltaParaCorreo(r); if (falta) return text(`Todavía no: ${falta}.`, true);
-      if (correoEnCurso(id)) return text("Ya se está mandando un correo de esta clase.", true);
-      const envio = enviarCorreoClase(id, { soloOfir: true }).catch((e) => ({ estado: "error" as const, at: new Date().toISOString(), error: (e as Error).message }));
-      const c = await Promise.race([envio, new Promise<null>((res) => setTimeout(() => res(null), 50_000))]);
-      if (!c) return text("Se está mandando solo a Ofir; revisa en un momento con grabadora_obtener (línea «correo a Ofir»).");
-      return text(c.estado === "enviado" ? `Mandado solo a Ofir (${c.adjuntos?.join(", ") ?? "sin adjuntos"}; audio ${c.audio === "adjunto" ? "adjunto" : "por enlace"}).` : `No salió: ${c.error ?? c.estado}`, c.estado !== "enviado");
+      return correoAOfir(id);
     }
     case "grabadora_correo_listas": {
       const l = getListas();
@@ -240,4 +236,15 @@ export async function callGrabadoraTool(name: string, args: Record<string, unkno
     }
     default: return null;
   }
+}
+
+async function correoAOfir(id: string) {
+  const r = getRec(id); if (!r) return text("No encontrada.", true);
+  if (!correoConfigurado()) return text("El correo del sitio no está configurado (falta CORREO_WEBHOOK).", true);
+  const falta = faltaParaCorreo(r); if (falta) return text(`Todavía no: ${falta}.`, true);
+  if (correoEnCurso(id)) return text("Ya se está mandando un correo de esta clase.", true);
+  const envio = enviarCorreoClase(id, { soloOfir: true }).catch((e) => ({ estado: "error" as const, at: new Date().toISOString(), error: (e as Error).message }));
+  const c = await Promise.race([envio, new Promise<null>((res) => setTimeout(() => res(null), 50_000))]);
+  if (!c) return text("Se está mandando solo a Ofir; revisa en un momento con grabadora_obtener (línea «correo a Ofir»).");
+  return text(c.estado === "enviado" ? `Mandado solo a Ofir (${c.adjuntos?.join(", ") ?? "sin adjuntos"}; audio ${c.audio === "adjunto" ? "adjunto" : "por enlace"}).` : `No salió: ${c.error ?? c.estado}`, c.estado !== "enviado");
 }
