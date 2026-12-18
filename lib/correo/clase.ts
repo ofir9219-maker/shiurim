@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { WORK_DIR } from "../storage";
+import { WORK_DIR, STORAGE_DIR, readJson, writeJson } from "../storage";
 import { getRec, patchRec, type CorreoInfo, type Rec, type RecFile } from "../grabadora/store";
 import { accessToken, loadToken } from "../ingest/drive";
 import { ffmpegBin, durationMs } from "../ingest/ffmpeg";
@@ -196,4 +196,16 @@ export async function enviarCorreoClase(id: string, opt: { reenviar?: boolean; s
     console.error(`correo: falló la clase ${id}:`, (e as Error).message);
     return guardar({ estado: "error", at: new Date().toISOString(), error: (e as Error).message.slice(0, 400), ...(prev?.para ? { para: prev.para, lista: prev.lista } : {}) });
   } finally { enCurso.delete(id); }
+}
+
+/** Para CORREO_A_OFIR: manda el correo de la clase solo a Ofir una vez por id (marca en STORAGE_DIR). */
+export async function enviarCorreoAOfirUnaVez(id: string, deps?: Partial<Deps>): Promise<CorreoInfo | null> {
+  if (!/^g\d{8}[0-9a-f]{8}$/.test(id)) { console.error(`correo a Ofir: id inválido «${id}»`); return null; }
+  const marca = path.join(STORAGE_DIR, "correo-a-ofir.json");
+  const hechos = readJson<string[]>(marca, []);
+  if (hechos.includes(id)) return null;
+  writeJson(marca, [...hechos, id].slice(-50)); // se marca antes de mandar: nunca dos veces aunque se reinicie a medias
+  const c = await enviarCorreoClase(id, { soloOfir: true, deps });
+  console.log(`correo a Ofir: clase ${id} ${c.estado}${c.error ? `: ${c.error}` : ""}${c.adjuntos ? ` (${c.adjuntos.join(", ")})` : ""}`);
+  return c;
 }
