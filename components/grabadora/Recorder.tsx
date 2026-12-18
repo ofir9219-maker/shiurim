@@ -875,7 +875,7 @@ const CSS = `
 .grab-seg button{border:0;background:var(--surface,#fff);color:var(--ink,#15223f);padding:10px 14px;font-size:.95rem;cursor:pointer}
 .grab-seg button+button{border-left:1px solid var(--line-strong,#bbb)}
 .grab-seg button.on{background:var(--ink,#15223f);color:var(--on-ink,#fff)}
-.grab-preview{width:100%;max-width:560px;margin:0 auto 8px;border-radius:12px;background:#000;aspect-ratio:16/9;object-fit:cover;transform:scaleX(-1);display:block}
+.grab-preview{width:100%;max-width:560px;max-height:62vh;height:auto;margin:0 auto 8px;border-radius:12px;background:#000;object-fit:contain;transform:scaleX(-1);display:block}
 .grab-cam{text-align:center;margin-bottom:8px}
 .grab-files{display:flex;flex-direction:column;gap:6px;margin-top:8px;border-top:1px solid rgba(0,0,0,.08);padding-top:8px}
 .grab-file{display:flex;align-items:center;gap:8px}
