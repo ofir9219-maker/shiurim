@@ -31,8 +31,13 @@ function doPost(e) {
     var adjuntos = (d.adjuntos || []).map(function (a) {
       return Utilities.newBlob(Utilities.base64Decode(a.base64), a.tipo || 'application/octet-stream', a.nombre || 'archivo');
     });
+    // Imágenes en línea del diseño (el ícono PDF de los botones, cid:att0).
+    var imagenes = {};
+    (d.imagenes || []).forEach(function (im) {
+      if (/^[A-Za-z0-9_]{1,20}$/.test(String(im.cid))) imagenes[im.cid] = Utilities.newBlob(Utilities.base64Decode(im.base64), im.tipo || 'image/png', im.nombre || im.cid);
+    });
     GmailApp.sendEmail(para.join(','), String(d.asunto || '').slice(0, 250), d.texto || '', {
-      htmlBody: d.html || undefined, attachments: adjuntos, name: 'Ofir Segal'
+      htmlBody: d.html || undefined, attachments: adjuntos, inlineImages: imagenes, name: 'Ofir Segal'
     });
     return salida({ ok: true, de: yo });
   } catch (err) {

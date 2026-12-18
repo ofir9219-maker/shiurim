@@ -8,7 +8,8 @@ import path from "node:path";
 import { STORAGE_DIR, readJson, writeJson } from "../storage";
 
 export type Adjunto = { nombre: string; tipo: string; datos: Buffer };
-export type Mensaje = { para: string[]; asunto: string; texto: string; html?: string; adjuntos?: Adjunto[]; prueba?: boolean };
+export type Imagen = { cid: string; nombre: string; tipo: string; base64: string };
+export type Mensaje = { para: string[]; asunto: string; texto: string; html?: string; adjuntos?: Adjunto[]; imagenes?: Imagen[]; prueba?: boolean };
 
 export const correoConfigurado = () => !!process.env.CORREO_WEBHOOK;
 
@@ -35,6 +36,7 @@ export async function mandar(m: Mensaje, f: typeof fetch = fetch): Promise<{ ok:
   const body = JSON.stringify({
     secreto, para: m.para, asunto: m.asunto, texto: m.texto, html: m.html, prueba: !!m.prueba,
     adjuntos: (m.adjuntos ?? []).map((a) => ({ nombre: a.nombre, tipo: a.tipo, base64: a.datos.toString("base64") })),
+    imagenes: m.imagenes ?? [],
   });
   const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 5 * 60_000);
   try {

@@ -87,6 +87,10 @@ test("manda a la lista de la serie, con PDF y mareh adjuntos, sin la transcripci
   assert.match(m.texto, /מראה מקומות: https:\/\/drive\.google\.com\/file\/d\/MAREH\//);
   assert.match(m.texto, /^97\. ברכות יג ע׳׳ב - וגנו אפרקיד\n\nMini resumen de la clase\.\n\nAudio: /);
   assert.doesNotMatch(m.texto, /Hola|Ofir/);
+  assert.match(m.html!, /שיעורים · ברכות שר לשמחה/);
+  assert.match(m.html!, /drive\.google\.com\/file\/d\/PDF\/.*מאמר PDF/);
+  assert.match(m.html!, /drive\.google\.com\/file\/d\/MAREH\//);
+  assert.deepEqual(m.imagenes!.map((i) => i.cid), ["att0"]);
   // Se comparte con Isaac, no con el dueño, y nunca la transcripción.
   assert.deepEqual(log.compartir.sort(), ["AUDIO>isaac@example.com", "MAREH>isaac@example.com", "PDF>isaac@example.com"]);
   assert.equal(store.getRec(id)!.correo!.lista, "ברכות שר לשמחה");
@@ -144,4 +148,35 @@ test("una carpeta que no es serie (Pescador) usa su propia lista", async () => {
   assert.deepEqual(log.mandados[0].para, ["dueno@example.com"]);
   assert.equal(c.lista, "Perasha Pescador");
   assert.deepEqual(log.compartir, []); // solo al dueño: no se comparte nada
+});
+
+test("el correo lleva el diseño aprobado: serie, puntos, botones y el ícono en línea", async () => {
+  const { htmlClase, puntosDe, ICONO_PDF } = await import("../lib/correo/plantilla");
+  assert.deepEqual(puntosDe("- uno\n2. dos\n\n• tres <b>"), ["uno", "dos", "tres <b>"]);
+  const h = htmlClase({ serie: "ברכות שר לשמחה", titulo: "97. ברכות", puntos: ["a <x>"], urlPdf: "https://p", urlAudio: "https://a", urlMareh: "https://m" });
+  assert.match(h, /שיעורים · ברכות שר לשמחה/);
+  assert.match(h, /a &lt;x&gt;/);
+  assert.match(h, /href="https:\/\/p".*מאמר PDF/);
+  assert.match(h, /מראה מקומות/);
+  assert.match(h, /cid:att0/);
+  assert.doesNotMatch(h, /ofirsegal\.app/);
+  assert.doesNotMatch(htmlClase({ serie: "x", titulo: "t", puntos: [], urlPdf: "p", urlAudio: "a" }), /מראה מקומות|נקודות השיעור/);
+  assert.equal(Buffer.from(ICONO_PDF.base64, "base64").subarray(1, 4).toString(), "PNG");
+});
+
+test("Claude puede ver y cambiar las listas con el conector, sin tocar si están confirmadas", async () => {
+  const { callGrabadoraTool } = await import("../lib/grabadora/mcp-tools");
+  const ver = await callGrabadoraTool("grabadora_correo_listas", {});
+  assert.match(ver!.content[0].text, /ברכות שר לשמחה \(carpeta .+\): dueno@example\.com, isaac@example\.com/);
+  const add = await callGrabadoraTool("grabadora_correo_cambiar_lista", { lista: "ברכות שר לשמחה", agregar: ["Nuevo@Example.com"], confirmar: true });
+  assert.match(add!.content[0].text, /agregadas: nuevo@example\.com/);
+  assert.ok(listas.getListas().series[BERAJOT_FOLDER_ID].includes("nuevo@example.com"));
+  const mala = await callGrabadoraTool("grabadora_correo_cambiar_lista", { lista: "general", agregar: ["no-es-correo"], confirmar: true });
+  assert.equal((mala as { isError?: boolean }).isError, true);
+  const del = await callGrabadoraTool("grabadora_correo_cambiar_lista", { lista: "Perasha Pescador", quitar: ["dueno@example.com"], confirmar: true });
+  assert.match(del!.content[0].text, /vacía: usa la general/);
+  assert.equal(listas.getListas().series.carpetaPescador01, undefined);
+  assert.equal(listas.getListas().confirmadas, true);
+  const sin = await callGrabadoraTool("grabadora_correo_cambiar_lista", { lista: "general", agregar: ["x@y.com"] });
+  assert.equal((sin as { isError?: boolean }).isError, true);
 });

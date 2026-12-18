@@ -1,3 +1,4 @@
+import { htmlClase, ICONO_PDF } from "@/lib/correo/plantilla";
 import { NextResponse } from "next/server";
 import { isAdmin } from "@/lib/admin-auth";
 import { listCollections } from "@/lib/center/collections";
@@ -27,7 +28,8 @@ export async function POST(req: Request) {
     if (b.action === "prueba") {
       if (!correoConfigurado()) return NextResponse.json({ error: "Falta poner CORREO_WEBHOOK en Railway." }, { status: 400 });
       // Prueba: el script de Google la manda solo a la cuenta dueña del script, nunca a las listas.
-      const r = await mandar({ prueba: true, para: [], asunto: "Prueba del correo de ofirsegal.app", texto: "Si te llegó este correo, el sitio ya puede mandar los correos de las clases." });
+      const html = htmlClase({ serie: "ברכות שר לשמחה", titulo: "Prueba del correo de ofirsegal.app", puntos: ["Si te llegó este correo, el sitio ya puede mandar los correos de las clases.", "Así se verá cada clase, con sus puntos y sus botones."], urlPdf: "https://drive.google.com", urlAudio: "https://drive.google.com" });
+      const r = await mandar({ prueba: true, para: [], asunto: "Prueba del correo de ofirsegal.app", texto: "Si te llegó este correo, el sitio ya puede mandar los correos de las clases.", html, imagenes: [ICONO_PDF] });
       return NextResponse.json({ ok: true, de: r.de ?? null });
     }
     return NextResponse.json({ error: "acción desconocida" }, { status: 400 });

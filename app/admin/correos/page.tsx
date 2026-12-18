@@ -56,7 +56,7 @@ function Panel() {
       <section style={box}>
         <h2 style={{ marginTop: 0 }}>Cómo sale el correo</h2>
         <p style={{ fontSize: 14 }}>{st.configurado ? "El correo del sitio está configurado: sale desde tu Gmail con el script de Google." : "Falta configurar el correo: pon CORREO_WEBHOOK en las variables de Railway (servicio del sitio)."}</p>
-        <p className="muted" style={{ fontSize: 14 }}>Cada correo lleva el título, un mini resumen de la clase y los enlaces de Drive, sin saludo ni firma. Van adjuntos el Maamar en PDF, el מראה מקומות y el audio en una copia más liviana (o solo por enlace si pesa demasiado). Nunca la transcripción.</p>
+        <p className="muted" style={{ fontSize: 14 }}>Cada correo sale con el diseño aprobado: el título, los puntos de la clase y botones al Maamar, al מראה מקומות y a la grabación en Drive, sin saludo ni firma. Van adjuntos el Maamar en PDF, el מראה מקומות y el audio en una copia más liviana (o solo por enlace si pesa demasiado). Nunca la transcripción.</p>
         <button className="btn-ghost btn-sm" disabled={busy || !st.configurado} onClick={prueba}>Mandarme una prueba</button>
         {!st.listas.confirmadas && <p className="dc-err" style={{ marginTop: 12 }}>Todavía no se manda nada: revisa las listas de abajo y pulsa «Guardar listas».</p>}
       </section>

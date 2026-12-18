@@ -12,6 +12,7 @@ import { ffmpegBin, durationMs } from "../ingest/ffmpeg";
 import { listCollections } from "../center/collections";
 import { getListas, serieDe, destinatarios } from "./listas";
 import { mandar, correoConfigurado, LIMITE_ADJUNTOS, type Adjunto } from "./enviar";
+import { htmlClase, puntosDe, ICONO_PDF } from "./plantilla";
 
 const DRIVE = "https://www.googleapis.com/drive/v3";
 export const enlace = (id: string) => `https://drive.google.com/file/d/${id}/view?usp=drivesdk`;
@@ -165,7 +166,13 @@ export async function enviarCorreoClase(id: string, opt: { reenviar?: boolean; d
     }
     const enlaces = [{ etiqueta: "Audio", url: enlace(r.driveFileId!) }, ...docs.map((f) => ({ etiqueta: ETIQUETA[f.kind] ?? "PDF", url: enlace(f.driveId) }))];
     const texto = cuerpo({ titulo: nombre, resumen: r.resumen, enlaces });
-    await d.mandar({ para: plan.para, asunto: nombre, texto, adjuntos });
+    const serie = plan.serie?.name ?? (plan.lista !== "general" ? plan.lista : r.folderName ?? "");
+    const pdf = docs.find((f) => f.kind !== "mareh")!, mareh = docs.find((f) => f.kind === "mareh");
+    const html = htmlClase({
+      serie, subserie: r.folderName && r.folderName !== serie ? r.folderName : undefined, titulo: nombre, puntos: puntosDe(r.resumen),
+      urlPdf: enlace(pdf.driveId), urlAudio: enlace(r.driveFileId!), urlMareh: mareh ? enlace(mareh.driveId) : undefined,
+    });
+    await d.mandar({ para: plan.para, asunto: nombre, texto, html, adjuntos, imagenes: [ICONO_PDF] });
     console.log(`correo: clase «${nombre}» mandada a ${plan.para.length} (${plan.lista}), audio ${audio}`);
     return guardar({ estado: "enviado", at: new Date().toISOString(), para: plan.para, lista: plan.lista, adjuntos: adjuntos.map((a) => a.nombre), audio, ...(noCompartido.length ? { noCompartido } : {}) });
   } catch (e) {

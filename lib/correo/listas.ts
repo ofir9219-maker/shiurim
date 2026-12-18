@@ -91,3 +91,44 @@ export function destinatarios(cadena: string[], l = getListas(), cols = listColl
   }
   return { para: l.general, lista: "general" };
 }
+
+/** Nombre a mostrar de una lista (serie del sitio, carpeta con nombre o "general"). */
+export function nombreLista(id: string, l = getListas(), cols = listCollections()): string {
+  if (id === "general") return "general";
+  return cols.find((c) => c.folderId === id)?.name ?? l.nombres?.[id] ?? id;
+}
+
+/** "general", un folderId, o el nombre/slug de una serie o de una carpeta ya nombrada -> clave de la lista. */
+export function claveDeLista(ref: string, l = getListas(), cols = listCollections()): string | null {
+  const r = ref.trim();
+  if (!r) return null;
+  if (r.toLowerCase() === "general") return "general";
+  const c = cols.find((x) => x.folderId === r || x.slug === r || x.name === r);
+  if (c) return c.folderId;
+  const n = Object.entries(l.nombres ?? {}).find(([, v]) => v === r);
+  if (n) return n[0];
+  return esIdDrive(r) ? r : null;
+}
+
+/** Agrega o quita direcciones de una lista (lo usa Claude con el conector, por pedido de Ofir). Respeta confirmadas y auto. */
+export function cambiarLista(ref: string, o: { agregar?: unknown; quitar?: unknown; nombre?: string }): { lista: string; para: string[]; malas: string[]; agregadas: string[]; quitadas: string[] } {
+  const cols = listCollections();
+  const l = getListas();
+  const clave = claveDeLista(ref, l, cols);
+  if (!clave) throw new Error(`No encuentro la lista «${ref}». Usa "general", el nombre de una serie o el id de una carpeta de Drive.`);
+  const add = parseLista(o.agregar ?? []), del = parseLista(o.quitar ?? []);
+  const malas = [...add.malas, ...del.malas];
+  if (malas.length) return { lista: nombreLista(clave, l, cols), para: [], malas, agregadas: [], quitadas: [] };
+  const actual = clave === "general" ? [...l.general] : [...(l.series[clave] ?? [])];
+  const agregadas = add.ok.filter((e) => !actual.includes(e));
+  const quitadas = del.ok.filter((e) => actual.includes(e));
+  const para = [...actual.filter((e) => !del.ok.includes(e)), ...agregadas].slice(0, 50);
+  const series = { ...l.series }, nombres = { ...(l.nombres ?? {}) };
+  if (clave === "general") l.general = para;
+  else if (para.length) {
+    series[clave] = para;
+    if (!cols.some((c) => c.folderId === clave)) nombres[clave] = o.nombre?.trim().slice(0, 120) || nombres[clave] || clave;
+  } else { delete series[clave]; delete nombres[clave]; }
+  writeJson(FILE(), { ...l, series, nombres, updatedAt: new Date().toISOString() } satisfies Listas);
+  return { lista: nombreLista(clave, { ...l, nombres }, cols), para, malas: [], agregadas, quitadas };
+}
