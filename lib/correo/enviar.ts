@@ -1,17 +1,34 @@
 // Envío de correo del sitio. Railway no deja salir SMTP en el plan Hobby, así que el sitio manda por HTTPS
 // a un Apps Script de la cuenta de Gmail de Ofir (scripts/correo-apps-script.gs), igual que el portal del Kolel.
-// Variables: CORREO_WEBHOOK (URL de la aplicación web, termina en /exec) y CORREO_SECRETO (la propiedad SECRETO del script).
+// Variable: CORREO_WEBHOOK (URL de la aplicación web, termina en /exec). La clave compartida la genera el sitio
+// (se guarda en $STORAGE_DIR/correo-secreto.json, nadie la teclea) y el script la guarda la primera vez que la recibe.
+// CORREO_SECRETO, si existe, manda sobre la generada.
+import crypto from "node:crypto";
+import path from "node:path";
+import { STORAGE_DIR, readJson, writeJson } from "../storage";
+
 export type Adjunto = { nombre: string; tipo: string; datos: Buffer };
 export type Mensaje = { para: string[]; asunto: string; texto: string; html?: string; adjuntos?: Adjunto[]; prueba?: boolean };
 
-export const correoConfigurado = () => !!(process.env.CORREO_WEBHOOK && process.env.CORREO_SECRETO);
+export const correoConfigurado = () => !!process.env.CORREO_WEBHOOK;
+
+const SECRETO_FILE = () => path.join(STORAGE_DIR, "correo-secreto.json");
+export function secretoCorreo(): string {
+  if (process.env.CORREO_SECRETO) return process.env.CORREO_SECRETO;
+  const f = readJson<{ secreto?: string } | null>(SECRETO_FILE(), null);
+  if (f?.secreto) return f.secreto;
+  const secreto = crypto.randomBytes(32).toString("base64url");
+  writeJson(SECRETO_FILE(), { secreto, creado: new Date().toISOString() });
+  return secreto;
+}
 
 /** Lo que Gmail acepta en un correo, contado sin la codificación base64. */
 export const LIMITE_ADJUNTOS = 17 * 1024 * 1024;
 
 export async function mandar(m: Mensaje, f: typeof fetch = fetch): Promise<{ ok: true; de?: string }> {
-  const url = process.env.CORREO_WEBHOOK, secreto = process.env.CORREO_SECRETO;
-  if (!url || !secreto) throw new Error("El correo del sitio no está configurado (faltan CORREO_WEBHOOK y CORREO_SECRETO en Railway).");
+  const url = process.env.CORREO_WEBHOOK;
+  if (!url) throw new Error("El correo del sitio no está configurado (falta CORREO_WEBHOOK en Railway).");
+  const secreto = secretoCorreo();
   if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) throw new Error("CORREO_WEBHOOK no es una dirección de Apps Script.");
   const total = (m.adjuntos ?? []).reduce((a, x) => a + x.datos.length, 0);
   if (total > LIMITE_ADJUNTOS) throw new Error("los adjuntos pesan demasiado para Gmail");

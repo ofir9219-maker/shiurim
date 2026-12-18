@@ -1,16 +1,26 @@
 // Envío de los correos de las clases de ofirsegal.app desde la cuenta de Gmail de Ofir.
-// 1. Entra a script.google.com con tu cuenta de Gmail, "Nuevo proyecto", y pega este archivo completo.
-// 2. Configuración del proyecto (engrane) > Propiedades del script > Agregar: nombre SECRETO, valor: una clave larga
-//    que inventes. La misma clave va en Railway como CORREO_SECRETO.
-// 3. Elige la función "permisos" y oprime Ejecutar (una vez) para darle permiso de mandar correo.
-// 4. Implementar > Nueva implementación > tipo "Aplicación web": Ejecutar como "Yo", Acceso "Cualquier persona".
-//    Copia la URL (termina en /exec) y ponla en Railway como CORREO_WEBHOOK.
+// Railway (plan Hobby) no deja mandar por SMTP, así que el sitio le pide a este script que mande el correo.
+// 1. En script.google.com, con tu cuenta de Gmail: "Nuevo proyecto", y pega este archivo completo.
+// 2. Implementar > Nueva implementación > tipo "Aplicación web": Ejecutar como "Yo", Acceso "Cualquier persona".
+//    Google pide permiso para mandar correo desde tu cuenta: acéptalo.
+// 3. Copia la URL (termina en /exec) y ponla en Railway como CORREO_WEBHOOK.
+// 4. En ofirsegal.app > Admin > Correos, pulsa "Mandarme una prueba". Esa primera llamada deja guardada la clave
+//    del sitio en este script; desde entonces solo el sitio puede usarlo. Nadie tiene que teclear ninguna clave.
+//    Si algún día cambias de sitio o se pierde la clave, ejecuta aquí "olvidarClave" y vuelve a mandar la prueba.
 function doPost(e) {
   var salida = function (o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); };
+  var lock = LockService.getScriptLock();
   try {
     var d = JSON.parse(e.postData.contents);
-    var secreto = PropertiesService.getScriptProperties().getProperty('SECRETO');
-    if (!secreto || d.secreto !== secreto) return salida({ ok: false, error: 'clave incorrecta' });
+    var props = PropertiesService.getScriptProperties();
+    lock.waitLock(20000);
+    var secreto = props.getProperty('SECRETO');
+    if (!secreto) {
+      if (!d.secreto || String(d.secreto).length < 32) return salida({ ok: false, error: 'clave inválida' });
+      props.setProperty('SECRETO', String(d.secreto)); secreto = String(d.secreto);
+    }
+    lock.releaseLock();
+    if (d.secreto !== secreto) return salida({ ok: false, error: 'clave incorrecta' });
     var yo = Session.getEffectiveUser().getEmail();
     // La prueba del admin va solo a la cuenta dueña del script.
     var para = d.prueba ? [yo] : (d.para || []);
@@ -26,8 +36,11 @@ function doPost(e) {
     });
     return salida({ ok: true, de: yo });
   } catch (err) {
+    try { lock.releaseLock(); } catch (x) {}
     return salida({ ok: false, error: String(err).slice(0, 300) });
   }
 }
-// Para dar el permiso la primera vez: elige esta función y oprime "Ejecutar".
+// Para que el sitio vuelva a registrar su clave (por ejemplo, si se borró el volumen del sitio).
+function olvidarClave() { PropertiesService.getScriptProperties().deleteProperty('SECRETO'); }
+// Para dar el permiso de Gmail a mano si hiciera falta.
 function permisos() { GmailApp.getAliases(); Session.getEffectiveUser().getEmail(); }

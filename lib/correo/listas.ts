@@ -9,17 +9,19 @@ import { listCollections, type Collection } from "../center/collections";
 export type Listas = {
   /** Cualquier clase cuya serie no tenga lista propia. */
   general: string[];
-  /** folderId de la serie -> destinatarios. */
+  /** folderId (de una serie o de cualquier carpeta de Drive) -> destinatarios. Manda la carpeta más cercana. */
   series: Record<string, string[]>;
+  /** Nombre a mostrar de las carpetas que no son series del sitio. */
+  nombres?: Record<string, string>;
   /** Mandar solo cuando Claude marca la clase como procesada. */
   auto: boolean;
   /** Ofir las revisó y guardó en el admin. Sin esto el sitio no manda nada. */
   confirmadas: boolean;
-  firma: string;
   updatedAt?: string;
 };
 
 const FILE = () => path.join(STORAGE_DIR, "correos.json");
+export const esIdDrive = (s: string) => /^[A-Za-z0-9_-]{10,80}$/.test(s);
 const RE = /^[^\s@<>,;"']+@[^\s@<>,;"']+\.[a-z]{2,}$/i;
 export const correoValido = (e: string) => RE.test(e.trim());
 
@@ -34,39 +36,43 @@ export function parseLista(v: unknown): { ok: string[]; malas: string[] } {
   return { ok: ok.slice(0, 50), malas };
 }
 
-/** Siembra opcional desde CORREO_LISTAS: {"general":[...],"series":{"<nombre, slug o folderId>":[...]}}. */
+/** Siembra opcional desde CORREO_LISTAS: {"general":[...],"series":{"<nombre, slug o folderId>":[...]},"nombres":{"<folderId>":"nombre"}}. */
 function semilla(cols: Collection[]): Listas {
-  const base: Listas = { general: [], series: {}, auto: true, confirmadas: false, firma: "Ofir" };
+  const base: Listas = { general: [], series: {}, nombres: {}, auto: true, confirmadas: false };
   const env = process.env.CORREO_LISTAS; if (!env) return base;
   try {
-    const j = JSON.parse(env) as { general?: unknown; series?: Record<string, unknown> };
+    const j = JSON.parse(env) as { general?: unknown; series?: Record<string, unknown>; nombres?: Record<string, unknown> };
     base.general = parseLista(j.general).ok;
     for (const [k, v] of Object.entries(j.series ?? {})) {
       const c = cols.find((x) => x.folderId === k || x.slug === k || x.name === k);
-      if (c) base.series[c.folderId] = parseLista(v).ok;
+      const id = c?.folderId ?? (esIdDrive(k) ? k : null);
+      if (id) base.series[id] = parseLista(v).ok;
     }
+    for (const [k, v] of Object.entries(j.nombres ?? {})) if (esIdDrive(k) && typeof v === "string") base.nombres![k] = v.slice(0, 120);
   } catch (e) { console.error("CORREO_LISTAS inválida:", (e as Error).message); }
   return base;
 }
 
 export function getListas(): Listas {
   const f = readJson<Listas | null>(FILE(), null);
-  if (f) return { ...f, firma: f.firma || "Ofir" };
+  if (f) return { ...f, nombres: f.nombres ?? {} };
   return semilla(listCollections());
 }
 
-export function saveListas(input: { general?: unknown; series?: Record<string, unknown>; auto?: unknown; firma?: unknown }): { listas: Listas; malas: string[] } {
+export function saveListas(input: { general?: unknown; series?: Record<string, unknown>; nombres?: Record<string, unknown>; auto?: unknown }): { listas: Listas; malas: string[] } {
   const cols = listCollections();
   const malas: string[] = [];
   const g = parseLista(input.general); malas.push(...g.malas);
-  const series: Record<string, string[]> = {};
+  const series: Record<string, string[]> = {}, nombres: Record<string, string> = {};
   for (const [k, v] of Object.entries(input.series ?? {})) {
-    if (!cols.some((c) => c.folderId === k)) continue;
+    if (!esIdDrive(k)) continue;
     const p = parseLista(v); malas.push(...p.malas);
-    if (p.ok.length) series[k] = p.ok;
+    if (!p.ok.length) continue;
+    series[k] = p.ok;
+    const n = input.nombres?.[k];
+    if (!cols.some((c) => c.folderId === k)) nombres[k] = typeof n === "string" && n.trim() ? n.trim().slice(0, 120) : k;
   }
-  const firma = typeof input.firma === "string" && input.firma.trim() ? input.firma.trim().slice(0, 80) : "Ofir";
-  const listas: Listas = { general: g.ok, series, auto: input.auto !== false, confirmadas: true, firma, updatedAt: new Date().toISOString() };
+  const listas: Listas = { general: g.ok, series, nombres, auto: input.auto !== false, confirmadas: true, updatedAt: new Date().toISOString() };
   if (!malas.length) writeJson(FILE(), listas);
   return { listas, malas };
 }
@@ -77,8 +83,11 @@ export function serieDe(folderIds: string[], cols = listCollections()): Collecti
   return null;
 }
 
-export function destinatarios(serie: Collection | null, l = getListas()): { para: string[]; lista: string } {
-  const own = serie ? l.series[serie.folderId] : undefined;
-  if (own?.length) return { para: own, lista: serie!.name };
+/** A quién va: la lista de la carpeta más cercana (la propia, luego hacia arriba) que tenga una; si ninguna, la general. */
+export function destinatarios(cadena: string[], l = getListas(), cols = listCollections()): { para: string[]; lista: string } {
+  for (const id of cadena) {
+    const own = l.series[id];
+    if (own?.length) return { para: own, lista: cols.find((c) => c.folderId === id)?.name ?? l.nombres?.[id] ?? id };
+  }
   return { para: l.general, lista: "general" };
 }

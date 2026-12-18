@@ -16,20 +16,30 @@ function Panel() {
   const [st, setSt] = useState<State | null>(null);
   const [msg, setMsg] = useState(""); const [busy, setBusy] = useState(false);
   const [general, setGeneral] = useState(""); const [series, setSeries] = useState<Record<string, string>>({});
-  const [auto, setAuto] = useState(true); const [firma, setFirma] = useState("Ofir");
+  const [auto, setAuto] = useState(true);
+  const [extra, setExtra] = useState<{ folderId: string; name: string }[]>([]);
+  const [nuevoId, setNuevoId] = useState(""); const [nuevoNombre, setNuevoNombre] = useState("");
   const load = useCallback(async () => {
     const r = await fetch("/api/admin/correos", { cache: "no-store" }); if (!r.ok) return;
     const j = (await r.json()) as State; setSt(j);
-    setGeneral(j.listas.general.join("\n")); setAuto(j.listas.auto); setFirma(j.listas.firma || "Ofir");
-    setSeries(Object.fromEntries(j.series.map((s) => [s.folderId, (j.listas.series[s.folderId] ?? []).join("\n")])));
+    setGeneral(j.listas.general.join("\n")); setAuto(j.listas.auto);
+    const otras = Object.keys(j.listas.series).filter((id) => !j.series.some((s) => s.folderId === id)).map((id) => ({ folderId: id, name: j.listas.nombres?.[id] ?? id }));
+    setExtra(otras);
+    setSeries(Object.fromEntries([...j.series, ...otras].map((s) => [s.folderId, (j.listas.series[s.folderId] ?? []).join("\n")])));
   }, []);
   useEffect(() => { void load(); }, [load]);
   const run = async (fn: () => Promise<string>) => { setBusy(true); setMsg(""); try { setMsg(await fn()); } catch (e) { setMsg("Error: " + (e as Error).message); } finally { setBusy(false); } };
-  const guardar = () => run(async () => { await post({ action: "guardar", general, series, auto, firma }); await load(); return "Listas guardadas. Desde ahora el sitio manda el correo de cada clase a estas direcciones."; });
+  const guardar = () => run(async () => { await post({ action: "guardar", general, series, nombres: Object.fromEntries(extra.map((x) => [x.folderId, x.name])), auto }); await load(); return "Listas guardadas. Desde ahora el sitio manda el correo de cada clase a estas direcciones."; });
   const prueba = () => run(async () => { const r = await post<{ de: string | null }>({ action: "prueba" }); return `Prueba enviada${r.de ? ` a ${r.de}` : ""}. Revisa tu bandeja.`; });
 
   if (!st) return <div><AdminTabs active="correos" /><p className="muted">Cargando…</p></div>;
-  const conLista = st.series.filter((s) => (series[s.folderId] ?? "").trim());
+  const agregar = () => {
+    const m = nuevoId.trim().match(/folders\/([A-Za-z0-9_-]{10,})/) ?? nuevoId.trim().match(/^([A-Za-z0-9_-]{10,})$/);
+    if (!m) { setMsg("Error: pega el enlace o el id de la carpeta de Drive."); return; }
+    if (![...st!.series, ...extra].some((x) => x.folderId === m[1])) setExtra([...extra, { folderId: m[1], name: nuevoNombre.trim() || m[1] }]);
+    setNuevoId(""); setNuevoNombre("");
+  };
+  const conLista = [...st.series, ...extra].filter((s) => (series[s.folderId] ?? "").trim() || extra.includes(s as never));
   const sinLista = st.series.filter((s) => !(series[s.folderId] ?? "").trim());
   const fila = (s: { folderId: string; name: string }) => (
     <label key={s.folderId} style={{ display: "block", marginBottom: 12 }}>
@@ -45,8 +55,8 @@ function Panel() {
 
       <section style={box}>
         <h2 style={{ marginTop: 0 }}>Cómo sale el correo</h2>
-        <p style={{ fontSize: 14 }}>{st.configurado ? "El correo del sitio está configurado: sale desde tu Gmail con el script de Google." : "Falta configurar el correo: pon CORREO_WEBHOOK y CORREO_SECRETO en las variables de Railway (servicio del sitio)."}</p>
-        <p className="muted" style={{ fontSize: 14 }}>Cada clase lleva el Maamar en PDF y el מראה מקומות adjuntos, con sus enlaces de Drive, y el audio como copia más liviana (o solo por enlace si pesa demasiado). Nunca lleva la transcripción.</p>
+        <p style={{ fontSize: 14 }}>{st.configurado ? "El correo del sitio está configurado: sale desde tu Gmail con el script de Google." : "Falta configurar el correo: pon CORREO_WEBHOOK en las variables de Railway (servicio del sitio)."}</p>
+        <p className="muted" style={{ fontSize: 14 }}>Cada correo lleva el título, un mini resumen de la clase y los enlaces de Drive, sin saludo ni firma. Van adjuntos el Maamar en PDF, el מראה מקומות y el audio en una copia más liviana (o solo por enlace si pesa demasiado). Nunca la transcripción.</p>
         <button className="btn-ghost btn-sm" disabled={busy || !st.configurado} onClick={prueba}>Mandarme una prueba</button>
         {!st.listas.confirmadas && <p className="dc-err" style={{ marginTop: 12 }}>Todavía no se manda nada: revisa las listas de abajo y pulsa «Guardar listas».</p>}
       </section>
@@ -65,12 +75,15 @@ function Panel() {
             {sinLista.map(fila)}
           </details>
         )}
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", margin: "12px 0" }}>
+          <span className="muted" style={{ fontSize: 14 }}>Lista para otra carpeta de Drive (manda la carpeta más cercana a la clase):</span>
+          <input value={nuevoId} onChange={(e) => setNuevoId(e.target.value)} placeholder="Enlace de la carpeta" style={{ ...area, minHeight: 0, width: 260 }} />
+          <input value={nuevoNombre} onChange={(e) => setNuevoNombre(e.target.value)} placeholder="Nombre" style={{ ...area, minHeight: 0, width: 180 }} />
+          <button className="btn-ghost btn-sm" onClick={agregar}>Agregar</button>
+        </div>
         <label style={{ display: "flex", gap: 8, alignItems: "center", margin: "12px 0" }}>
           <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
           Mandarlo solo cuando la clase queda lista (si lo apagas, se manda con el botón «Enviar correo» de la grabadora)
-        </label>
-        <label style={{ display: "block", marginBottom: 12 }}>
-          Firma <input value={firma} onChange={(e) => setFirma(e.target.value)} style={{ ...area, minHeight: 0, width: 200 }} />
         </label>
         <button className="btn btn-sm" disabled={busy} onClick={guardar}>Guardar listas</button>
       </section>

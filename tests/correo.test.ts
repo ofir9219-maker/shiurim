@@ -30,11 +30,9 @@ test("nombre, tasa del audio y texto del correo", () => {
   assert.deepEqual(clase.partesDelNombre("algo suelto"), {});
   assert.equal(clase.kbpsPara(60 * 60_000, 17 * 1024 * 1024), 32);   // 1 h cabe a 32 kbps
   assert.equal(clase.kbpsPara(4 * 60 * 60_000, 17 * 1024 * 1024), null); // 4 h no cabe ni a 16
-  const t = clase.cuerpo({ nombre: "97. ברכות יג ע׳׳ב - וגנו אפרקיד", serie: "ברכות שר לשמחה", firma: "Ofir",
-    enlaces: [{ etiqueta: "Audio", url: "https://a" }, { etiqueta: "Maamar", url: "https://m" }], adjuntos: ["Maamar"], audio: "enlace" });
-  assert.match(t, /^Hola,\n\nLes mando la clase 97 de ברכות שר לשמחה: וגנו אפרקיד\.\n\nAudio: https:\/\/a\nMaamar: https:\/\/m\n/);
-  assert.match(t, /El audio va solo por enlace/);
-  assert.match(t, /\nOfir$/);
+  const t = clase.cuerpo({ titulo: "97. ברכות יג ע׳׳ב - וגנו אפרקיד", resumen: "Puntos: X y Y.",
+    enlaces: [{ etiqueta: "Audio", url: "https://a" }, { etiqueta: "Maamar", url: "https://m" }] });
+  assert.equal(t, "97. ברכות יג ע׳׳ב - וגנו אפרקיד\n\nPuntos: X y Y.\n\nAudio: https://a\nMaamar: https://m");
 });
 
 test("la siembra no está confirmada; guardar con una dirección mala no guarda nada", () => {
@@ -63,10 +61,10 @@ function fakeDeps(log: { compartir: string[]; mandados: Mensaje[]; fallar?: bool
 
 test("no manda nada sin listas confirmadas ni sin configurar el correo", async () => {
   const r = store.createRec("audio/mp4", undefined, id);
-  store.patchRec(r.id, { status: "procesada", folderId: SUB, driveFileId: "AUDIO", driveName: "97. ברכות יג ע׳׳ב - וגנו אפרקיד.m4a", durationMs: 50 * 60_000,
+  store.patchRec(r.id, { status: "procesada", folderId: SUB, resumen: "Mini resumen de la clase.", driveFileId: "AUDIO", driveName: "97. ברכות יג ע׳׳ב - וגנו אפרקיד.m4a", durationMs: 50 * 60_000,
     files: [{ kind: "transcripcion", name: "97.md", driveId: "TXT" }, { kind: "mareh", name: "מראה מקומות 97.pdf", driveId: "MAREH" }, { kind: "pdf", name: "97.pdf", driveId: "PDF" }] });
   await assert.rejects(clase.enviarCorreoClase(id, { deps: fakeDeps({ compartir: [], mandados: [] }) }), /no está configurado/);
-  process.env.CORREO_WEBHOOK = "https://script.google.com/macros/s/X/exec"; process.env.CORREO_SECRETO = "s";
+  process.env.CORREO_WEBHOOK = "https://script.google.com/macros/s/X/exec";
   const log = { compartir: [] as string[], mandados: [] as Mensaje[] };
   const c = await clase.enviarCorreoClase(id, { deps: fakeDeps(log) });
   assert.equal(c.estado, "error"); assert.match(c.error!, /no están confirmadas/);
@@ -74,7 +72,7 @@ test("no manda nada sin listas confirmadas ni sin configurar el correo", async (
 });
 
 test("manda a la lista de la serie, con PDF y mareh adjuntos, sin la transcripción, y una sola vez", async () => {
-  listas.saveListas({ general: "dueno@example.com\ngabi@example.com", series: { [BERAJOT_FOLDER_ID]: "dueno@example.com, isaac@example.com" }, auto: true, firma: "Ofir" });
+  listas.saveListas({ general: "dueno@example.com\ngabi@example.com", series: { [BERAJOT_FOLDER_ID]: "dueno@example.com, isaac@example.com", carpetaPescador01: "dueno@example.com" }, nombres: { carpetaPescador01: "Perasha Pescador" }, auto: true });
   assert.equal(listas.getListas().confirmadas, true);
   const log = { compartir: [] as string[], mandados: [] as Mensaje[] };
   const c = await clase.enviarCorreoClase(id, { deps: fakeDeps(log) });
@@ -87,7 +85,8 @@ test("manda a la lista de la serie, con PDF y mareh adjuntos, sin la transcripci
   assert.doesNotMatch(m.texto, /TXT|97\.md/);
   assert.match(m.texto, /Maamar: https:\/\/drive\.google\.com\/file\/d\/PDF\//);
   assert.match(m.texto, /מראה מקומות: https:\/\/drive\.google\.com\/file\/d\/MAREH\//);
-  assert.match(m.texto, /una copia más liviana/);
+  assert.match(m.texto, /^97\. ברכות יג ע׳׳ב - וגנו אפרקיד\n\nMini resumen de la clase\.\n\nAudio: /);
+  assert.doesNotMatch(m.texto, /Hola|Ofir/);
   // Se comparte con Isaac, no con el dueño, y nunca la transcripción.
   assert.deepEqual(log.compartir.sort(), ["AUDIO>isaac@example.com", "MAREH>isaac@example.com", "PDF>isaac@example.com"]);
   assert.equal(store.getRec(id)!.correo!.lista, "ברכות שר לשמחה");
@@ -114,7 +113,7 @@ test("otra serie sin lista propia usa la lista general", async () => {
   assert.equal(c.estado, "enviado", c.error ?? "");
   assert.deepEqual(log.mandados[0].para, ["dueno@example.com", "gabi@example.com"]);
   assert.equal(c.audio, "enlace"); // 4 h no cabe: solo por enlace
-  assert.match(log.mandados[0].texto, /solo por enlace/);
+  assert.match(log.mandados[0].texto, /Audio: https:\/\/drive\.google\.com\/file\/d\/AUDIO2\//);
 });
 
 test("sin PDF todavía no se puede mandar", () => {
@@ -130,6 +129,19 @@ test("mandar() solo habla con Apps Script y avisa si el script responde mal", as
   const ok = await enviar.mandar({ para: ["a@x.com"], asunto: "a", texto: "b", adjuntos: [{ nombre: "x.pdf", tipo: "application/pdf", datos: Buffer.from("hola") }] },
     (async (_u: string, init: RequestInit) => { enviado = String(init.body); return new Response(JSON.stringify({ ok: true, de: "dueno@example.com" })); }) as typeof fetch);
   assert.equal(ok.de, "dueno@example.com");
-  const j = JSON.parse(enviado); assert.equal(j.secreto, "s"); assert.equal(j.adjuntos[0].base64, Buffer.from("hola").toString("base64"));
+  const j = JSON.parse(enviado); assert.ok(j.secreto.length >= 40); assert.equal(j.secreto, enviar.secretoCorreo());
+  assert.ok(fs.existsSync(path.join(process.env.STORAGE_DIR!, "correo-secreto.json"))); assert.equal(j.adjuntos[0].base64, Buffer.from("hola").toString("base64"));
   await assert.rejects(enviar.mandar({ para: ["a@x.com"], asunto: "a", texto: "b" }, (async () => new Response("<html>login</html>", { status: 200 })) as typeof fetch), /no respondió bien/);
+});
+
+test("una carpeta que no es serie (Pescador) usa su propia lista", async () => {
+  const id3 = "g20261217abcdef04";
+  store.createRec("audio/mp4", undefined, id3);
+  store.patchRec(id3, { status: "procesada", folderId: "carpetaPescador01", driveFileId: "AUDIO3", driveName: "Pescador Vayeshev.m4a", durationMs: 30 * 60_000, files: [{ kind: "pdf", name: "Vayeshev.pdf", driveId: "PDF3" }] });
+  const log = { compartir: [] as string[], mandados: [] as Mensaje[] };
+  const c = await clase.enviarCorreoClase(id3, { deps: fakeDeps(log) });
+  assert.equal(c.estado, "enviado", c.error ?? "");
+  assert.deepEqual(log.mandados[0].para, ["dueno@example.com"]);
+  assert.equal(c.lista, "Perasha Pescador");
+  assert.deepEqual(log.compartir, []); // solo al dueño: no se comparte nada
 });

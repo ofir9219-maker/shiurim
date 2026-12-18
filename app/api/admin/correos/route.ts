@@ -20,12 +20,12 @@ export async function POST(req: Request) {
   try { b = await req.json(); } catch { return NextResponse.json({ error: "JSON inválido" }, { status: 400 }); }
   try {
     if (b.action === "guardar") {
-      const r = saveListas({ general: b.general, series: b.series, auto: b.auto, firma: b.firma });
+      const r = saveListas({ general: b.general, series: b.series, nombres: b.nombres, auto: b.auto });
       if (r.malas.length) return NextResponse.json({ error: `Estas direcciones no parecen correos: ${r.malas.join(", ")}. No se guardó nada.` }, { status: 400 });
       return NextResponse.json({ ok: true, listas: r.listas });
     }
     if (b.action === "prueba") {
-      if (!correoConfigurado()) return NextResponse.json({ error: "Falta configurar CORREO_WEBHOOK y CORREO_SECRETO en Railway." }, { status: 400 });
+      if (!correoConfigurado()) return NextResponse.json({ error: "Falta poner CORREO_WEBHOOK en Railway." }, { status: 400 });
       // Prueba: el script de Google la manda solo a la cuenta dueña del script, nunca a las listas.
       const r = await mandar({ prueba: true, para: [], asunto: "Prueba del correo de ofirsegal.app", texto: "Si te llegó este correo, el sitio ya puede mandar los correos de las clases." });
       return NextResponse.json({ ok: true, de: r.de ?? null });

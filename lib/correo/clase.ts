@@ -42,15 +42,12 @@ export function kbpsPara(durMs: number, presupuesto: number): number | null {
   return null;
 }
 
-export function cuerpo(o: { nombre: string; serie?: string; firma: string; enlaces: { etiqueta: string; url: string }[]; adjuntos: string[]; audio: "adjunto" | "enlace" }): string {
-  const { n, temas } = partesDelNombre(o.nombre);
-  const intro = n && temas ? `Les mando la clase ${n}${o.serie ? ` de ${o.serie}` : ""}: ${temas}.` : `Les mando la clase ${o.nombre}.`;
-  const lista = (xs: string[]) => xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} y ${xs[xs.length - 1]}`;
-  const docs = o.adjuntos.map((a) => `el ${a}`);
-  let nota = "";
-  if (o.audio === "adjunto") nota = `Van adjuntos ${lista([...docs, "el audio (una copia más liviana para el correo)"])}.`;
-  else nota = `${docs.length ? `Van adjuntos ${lista(docs)} en PDF. ` : ""}El audio va solo por enlace porque es muy pesado para el correo.`;
-  return [`Hola,`, ``, intro, ``, ...o.enlaces.map((e) => `${e.etiqueta}: ${e.url}`), ``, nota, ``, o.firma].join("\n");
+/** Cuerpo del correo (pedido de Ofir): el título, un mini resumen de los puntos de la clase y los enlaces. Sin saludo ni firma. */
+export function cuerpo(o: { titulo: string; resumen?: string; enlaces: { etiqueta: string; url: string }[] }): string {
+  const partes = [o.titulo];
+  if (o.resumen?.trim()) partes.push(o.resumen.trim());
+  partes.push(o.enlaces.map((e) => `${e.etiqueta}: ${e.url}`).join("\n"));
+  return partes.join("\n\n");
 }
 
 export type Deps = {
@@ -115,10 +112,10 @@ export async function planDelCorreo(r: Rec, d: Pick<Deps, "parents"> = realDeps)
   const cols = listCollections();
   const cadena: string[] = [];
   let cur = r.folderId;
-  for (let i = 0; cur && i < 5; i++) { cadena.push(cur); if (cols.some((c) => c.folderId === cur)) break; cur = (await d.parents(cur).catch(() => []))[0]; }
+  for (let i = 0; cur && i < 6 && !cadena.includes(cur); i++) { cadena.push(cur); cur = (await d.parents(cur).catch(() => []))[0]; }
   const serie = serieDe(cadena, cols);
   const l = getListas();
-  return { serie, l, ...destinatarios(serie, l) };
+  return { serie, l, ...destinatarios(cadena, l, cols) };
 }
 
 /** Manda el correo de una grabación. Una sola vez, salvo reenviar=true. Devuelve el estado guardado. */
@@ -129,7 +126,7 @@ export async function enviarCorreoClase(id: string, opt: { reenviar?: boolean; d
   const prev = r0.correo;
   if (prev?.enviadoAt && !opt.reenviar) throw new Error("el correo de esta clase ya salió; usa Reenviar");
   const falta = faltaParaCorreo(r0); if (falta) throw new Error(`No se puede mandar: ${falta}.`);
-  if (!correoConfigurado()) throw new Error("El correo del sitio no está configurado (faltan CORREO_WEBHOOK y CORREO_SECRETO en Railway).");
+  if (!correoConfigurado()) throw new Error("El correo del sitio no está configurado (falta CORREO_WEBHOOK en Railway).");
   enCurso.add(id);
   const guardar = (c: CorreoInfo) => {
     const full: CorreoInfo = { ...c, enviadoAt: c.estado === "enviado" ? c.at : prev?.enviadoAt, veces: (prev?.veces ?? 0) + (c.estado === "enviado" ? 1 : 0) };
@@ -152,12 +149,11 @@ export async function enviarCorreoClase(id: string, opt: { reenviar?: boolean; d
       try { await d.compartir(fid, email); } catch (e) { console.error(`correo: no se pudo compartir con ${email}:`, (e as Error).message); if (!noCompartido.includes(email)) noCompartido.push(email); }
     }
 
-    const adjuntos: Adjunto[] = []; const etiquetas: string[] = [];
+    const adjuntos: Adjunto[] = [];
     for (const f of docs) {
       const datos = await d.bajar(f.driveId);
       const n = f.name.toLowerCase().endsWith(".pdf") ? f.name : `${f.name}.pdf`;
       adjuntos.push({ nombre: n, tipo: f.mime && f.mime !== "application/octet-stream" ? f.mime : "application/pdf", datos });
-      etiquetas.push(ETIQUETA[f.kind] ?? "PDF");
     }
     const usado = adjuntos.reduce((a, x) => a + x.datos.length, 0);
     if (usado > LIMITE_ADJUNTOS) throw new Error("los PDF pesan demasiado para Gmail");
@@ -168,7 +164,7 @@ export async function enviarCorreoClase(id: string, opt: { reenviar?: boolean; d
       if (mp3 && mp3.length + usado <= LIMITE_ADJUNTOS) { adjuntos.push({ nombre: `${nombre}.mp3`, tipo: "audio/mpeg", datos: mp3 }); audio = "adjunto"; }
     }
     const enlaces = [{ etiqueta: "Audio", url: enlace(r.driveFileId!) }, ...docs.map((f) => ({ etiqueta: ETIQUETA[f.kind] ?? "PDF", url: enlace(f.driveId) }))];
-    const texto = cuerpo({ nombre, serie: plan.serie?.name, firma: plan.l.firma, enlaces, adjuntos: etiquetas, audio });
+    const texto = cuerpo({ titulo: nombre, resumen: r.resumen, enlaces });
     await d.mandar({ para: plan.para, asunto: nombre, texto, adjuntos });
     console.log(`correo: clase «${nombre}» mandada a ${plan.para.length} (${plan.lista}), audio ${audio}`);
     return guardar({ estado: "enviado", at: new Date().toISOString(), para: plan.para, lista: plan.lista, adjuntos: adjuntos.map((a) => a.nombre), audio, ...(noCompartido.length ? { noCompartido } : {}) });

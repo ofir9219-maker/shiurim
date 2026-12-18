@@ -59,8 +59,8 @@ export const GRABADORA_TOOLS = [
   },
   {
     name: "grabadora_marcar",
-    description: "Cambia el estado de una grabación: 'procesada' cuando ya está clasificada y lista (liga antes el PDF y el mareh con grabadora_adjuntar_archivo: al marcarla procesada, el sitio manda solo el correo de la clase a la lista de su serie que Ofir configuró en el admin; tú no mandas ese correo), 'lista' para devolverla a la bandeja. 'reintentar' vuelve a procesar una con error. Puede guardar una nota (por ejemplo, la duda que se le preguntó a Ofir).",
-    inputSchema: { type: "object", required: ["id", "estado"], properties: { id: { type: "string" }, estado: { type: "string", enum: ["procesada", "lista", "reintentar"] }, nota: { type: "string" }, titulo: { type: "string" } } },
+    description: "Cambia el estado de una grabación: 'procesada' cuando ya está clasificada y lista (liga antes el PDF y el mareh con grabadora_adjuntar_archivo: al marcarla procesada, el sitio manda solo el correo de la clase a la lista de su carpeta que Ofir configuró en el admin; tú no mandas ese correo. Pasa 'resumen': un mini resumen de los puntos que se tocaron, en el idioma de la clase, que va en el correo bajo el título), 'lista' para devolverla a la bandeja. 'reintentar' vuelve a procesar una con error. Puede guardar una nota (por ejemplo, la duda que se le preguntó a Ofir).",
+    inputSchema: { type: "object", required: ["id", "estado"], properties: { id: { type: "string" }, estado: { type: "string", enum: ["procesada", "lista", "reintentar"] }, nota: { type: "string" }, titulo: { type: "string" }, resumen: { type: "string", description: "Mini resumen de los puntos de la clase para el correo (unas líneas). Sin saludo ni firma." } } },
   },
 ];
 
@@ -158,13 +158,14 @@ export async function callGrabadoraTool(name: string, args: Record<string, unkno
       const r = getRec(id); if (!r) return text("Grabación no encontrada.", true);
       const nota = typeof args.nota === "string" ? args.nota.slice(0, 1000) : undefined;
       const titulo = typeof args.titulo === "string" && args.titulo.trim() ? args.titulo.trim().slice(0, 200) : undefined;
+      const resumen = typeof args.resumen === "string" && args.resumen.trim() ? args.resumen.trim().slice(0, 3000) : undefined;
       if (args.estado === "reintentar") {
         if (r.status !== "error") return text(`Solo se reintenta una grabación con error (esta está en ${r.status}).`, true);
         patchRec(id, { status: "subiendo", error: undefined, ...(nota ? { nota } : {}) }); void processRec(id);
         return text("Reintentando.");
       }
       if (args.estado === "procesada" && r.status !== "lista" && r.status !== "procesada") return text(`Todavía no está transcrita (estado ${r.status}).`, true);
-      const p = patchRec(id, { status: args.estado === "procesada" ? "procesada" : "lista", procesadaAt: args.estado === "procesada" ? new Date().toISOString() : undefined, ...(nota !== undefined ? { nota } : {}), ...(titulo ? { title: titulo } : {}) })!;
+      const p = patchRec(id, { status: args.estado === "procesada" ? "procesada" : "lista", procesadaAt: args.estado === "procesada" ? new Date().toISOString() : undefined, ...(nota !== undefined ? { nota } : {}), ...(titulo ? { title: titulo } : {}), ...(resumen ? { resumen } : {}) })!;
       let extra = "";
       if (args.estado === "procesada" && !p.correo?.enviadoAt) {
         const l = getListas(), falta = faltaParaCorreo(p);
@@ -172,7 +173,7 @@ export async function callGrabadoraTool(name: string, args: Record<string, unkno
         else if (!l.confirmadas) extra = " Correo: no salió porque Ofir todavía no confirma las listas en Admin > Correos.";
         else if (!correoConfigurado()) extra = " Correo: no salió porque el correo del sitio no está configurado en Railway.";
         else if (falta) extra = ` Correo: no salió porque ${falta}.`;
-        else { void enviarCorreoClase(id).catch((e) => console.error("correo:", e)); extra = " El sitio está mandando el correo de la clase a la lista de su serie; revisa el resultado con grabadora_listar."; }
+        else { void enviarCorreoClase(id).catch((e) => console.error("correo:", e)); extra = " El sitio está mandando el correo de la clase a la lista de su carpeta; revisa el resultado con grabadora_listar."; }
       }
       return text(`Hecho: ${line(p)}${extra}`);
     }
