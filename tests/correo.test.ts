@@ -83,16 +83,13 @@ test("manda a la lista de la serie, con PDF y mareh adjuntos, sin la transcripci
   assert.equal(m.asunto, "97. ברכות יג ע׳׳ב - וגנו אפרקיד");
   assert.deepEqual(m.adjuntos!.map((a) => a.nombre), ["97.pdf", "מראה מקומות 97.pdf", "97. ברכות יג ע׳׳ב - וגנו אפרקיד.mp3"]);
   assert.doesNotMatch(m.texto, /TXT|97\.md/);
-  assert.match(m.texto, /Maamar: https:\/\/drive\.google\.com\/file\/d\/PDF\//);
-  assert.match(m.texto, /מראה מקומות: https:\/\/drive\.google\.com\/file\/d\/MAREH\//);
-  assert.match(m.texto, /^97\. ברכות יג ע׳׳ב - וגנו אפרקיד\n\nMini resumen de la clase\.\n\nAudio: /);
+  // Todo va adjunto: sin ligas de Drive (Gmail las mostraba como adjuntos repetidos).
+  assert.equal(m.texto, "97. ברכות יג ע׳׳ב - וגנו אפרקיד\n\nMini resumen de la clase.");
   assert.doesNotMatch(m.texto, /Hola|Ofir/);
   assert.match(m.html!, /שיעורים · ברכות שר לשמחה/);
-  assert.match(m.html!, /drive\.google\.com\/file\/d\/PDF\/.*מאמר PDF/);
-  assert.match(m.html!, /drive\.google\.com\/file\/d\/MAREH\//);
-  assert.deepEqual(m.imagenes!.map((i) => i.cid), ["att0"]);
-  // Se comparte con Isaac, no con el dueño, y nunca la transcripción.
-  assert.deepEqual(log.compartir.sort(), ["AUDIO>isaac@example.com", "MAREH>isaac@example.com", "PDF>isaac@example.com"]);
+  assert.doesNotMatch(m.html!, /drive\.google\.com|הקלטה|cid:att0/);
+  assert.deepEqual(m.imagenes, []);
+  assert.deepEqual(log.compartir, []); // nada por liga: no hace falta compartir en Drive
   assert.equal(store.getRec(id)!.correo!.lista, "ברכות שר לשמחה");
   await assert.rejects(clase.enviarCorreoClase(id, { deps: fakeDeps(log) }), /ya salió/);
   assert.equal(log.mandados.length, 1);
@@ -159,6 +156,9 @@ test("otra serie sin lista propia usa la lista general", async () => {
   assert.deepEqual(log.mandados[0].para, ["dueno@example.com", "gabi@example.com"]);
   assert.equal(c.audio, "enlace"); // 4 h no cabe: solo por enlace
   assert.match(log.mandados[0].texto, /Audio: https:\/\/drive\.google\.com\/file\/d\/AUDIO2\//);
+  assert.doesNotMatch(log.mandados[0].texto, /PDF2/);
+  assert.match(log.mandados[0].html!, /AUDIO2\/.*הקלטה/); assert.doesNotMatch(log.mandados[0].html!, /PDF2/);
+  assert.deepEqual(log.compartir, ["AUDIO2>gabi@example.com"]);
 });
 
 test("sin PDF todavía no se puede mandar", () => {

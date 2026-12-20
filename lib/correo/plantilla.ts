@@ -15,7 +15,17 @@ const boton = (url: string, texto: string) =>
   `<td bgcolor="#1f3a5f" style="background-color:#1f3a5f;border-radius:8px;padding:8px 18px"><a href="${esc(url)}" style="color:#ffffff;font-size:14px;font-weight:700;text-decoration:none"><img src="cid:att0" width="22" height="28" alt="PDF" style="vertical-align:middle;border:0;margin-left:8px">${texto}</a></td>
 <td width="12"></td>`;
 
-export function htmlClase(o: { serie: string; subserie?: string; titulo: string; puntos: string[]; urlPdf: string; urlAudio: string; urlMareh?: string }): string {
+/** Los botones van solo para lo que no está adjunto (sin ligas de Drive repetidas, pedido de Ofir 2026-12-20). */
+export function htmlClase(o: { serie: string; subserie?: string; titulo: string; puntos: string[]; urlPdf?: string; urlAudio?: string; urlMareh?: string }): string {
+  const botones = [o.urlPdf ? boton(o.urlPdf, "מאמר PDF") : "", o.urlMareh ? boton(o.urlMareh, "מראה מקומות") : "",
+    o.urlAudio ? `<td bgcolor="#ffffff" style="background-color:#ffffff;border:2px solid #1f3a5f;border-radius:8px;padding:11px 20px"><a href="${esc(o.urlAudio)}" style="color:#1f3a5f;font-size:14px;font-weight:700;text-decoration:none">🎧 הקלטה</a></td>` : ""].filter(Boolean).join("\n");
+  const filaBotones = botones
+    ? `<tr><td bgcolor="#ffffff" style="background-color:#ffffff;padding:20px 28px 28px 28px">
+<table cellpadding="0" cellspacing="0" border="0"><tr>
+${botones}
+</tr></table>
+</td></tr>`
+    : `<tr><td bgcolor="#ffffff" style="background-color:#ffffff;padding:0 28px 18px 28px"></td></tr>`;
   const puntos = o.puntos.length
     ? `<tr><td bgcolor="#ffffff" style="background-color:#ffffff;padding:14px 28px 4px 28px">
 <div style="font-size:13px;font-weight:700;color:#8a6d2f;border-bottom:2px solid #e9dcc0;padding-bottom:6px;margin-bottom:10px">נקודות השיעור</div>
@@ -35,13 +45,7 @@ ${o.puntos.map((p) => `<li style="margin-bottom:6px">${esc(p)}</li>`).join("\n")
 <div style="font-size:22px;line-height:1.35;font-weight:700;color:#1b2430">${esc(o.titulo)}</div>
 </td></tr>
 ${puntos}
-<tr><td bgcolor="#ffffff" style="background-color:#ffffff;padding:20px 28px 28px 28px">
-<table cellpadding="0" cellspacing="0" border="0"><tr>
-${boton(o.urlPdf, "מאמר PDF")}
-${o.urlMareh ? boton(o.urlMareh, "מראה מקומות") : ""}
-<td bgcolor="#ffffff" style="background-color:#ffffff;border:2px solid #1f3a5f;border-radius:8px;padding:11px 20px"><a href="${esc(o.urlAudio)}" style="color:#1f3a5f;font-size:14px;font-weight:700;text-decoration:none">🎧 הקלטה</a></td>
-</tr></table>
-</td></tr>
+${filaBotones}
 <tr><td bgcolor="#f5f7fa" style="background-color:#f5f7fa;padding:12px 28px;border-top:1px solid #e6e9ee;border-radius:0 0 12px 12px">
 <div style="font-size:11px;color:#8a93a0">הודעה אוטומטית</div>
 </td></tr>

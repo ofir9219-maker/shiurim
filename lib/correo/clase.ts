@@ -12,7 +12,7 @@ import { ffmpegBin, durationMs } from "../ingest/ffmpeg";
 import { listCollections } from "../center/collections";
 import { getListas, serieDe, destinatarios } from "./listas";
 import { mandar, correoConfigurado, LIMITE_ADJUNTOS, type Adjunto } from "./enviar";
-import { htmlClase, puntosDe, ICONO_PDF } from "./plantilla";
+import { htmlClase, puntosDe } from "./plantilla";
 
 const DRIVE = "https://www.googleapis.com/drive/v3";
 export const enlace = (id: string) => `https://drive.google.com/file/d/${id}/view?usp=drivesdk`;
@@ -63,7 +63,7 @@ export function kbpsPara(durMs: number, presupuesto: number): number | null {
 export function cuerpo(o: { titulo: string; resumen?: string; enlaces: { etiqueta: string; url: string }[] }): string {
   const partes = [o.titulo];
   if (o.resumen?.trim()) partes.push(o.resumen.trim());
-  partes.push(o.enlaces.map((e) => `${e.etiqueta}: ${e.url}`).join("\n"));
+  if (o.enlaces.length) partes.push(o.enlaces.map((e) => `${e.etiqueta}: ${e.url}`).join("\n"));
   return partes.join("\n\n");
 }
 
@@ -173,13 +173,6 @@ export async function enviarCorreoClase(id: string, opt: { reenviar?: boolean; s
     const nombre = sinExt(r.driveName || r.title || r.id);
     const docs = archivosDelCorreo(r);
 
-    // Compartir en Drive como lector (sin aviso) con cada destinatario que no es el dueño.
-    const noCompartido: string[] = [];
-    const ids = [r.driveFileId!, ...docs.map((f) => f.driveId)];
-    for (const email of (solo ? [] : plan.para.filter((e) => e !== dueño))) for (const fid of ids) {
-      try { await d.compartir(fid, email); } catch (e) { console.error(`correo: no se pudo compartir con ${email}:`, (e as Error).message); if (!noCompartido.includes(email)) noCompartido.push(email); }
-    }
-
     const adjuntos: Adjunto[] = [];
     for (const f of docs) {
       const datos = await d.bajar(f.driveId);
@@ -194,17 +187,22 @@ export async function enviarCorreoClase(id: string, opt: { reenviar?: boolean; s
       const mp3 = await d.achicar(r, k);
       if (mp3 && mp3.length + usado <= LIMITE_ADJUNTOS) { adjuntos.push({ nombre: `${nombre}.mp3`, tipo: "audio/mpeg", datos: mp3 }); audio = "adjunto"; }
     }
-    const enlaces = [{ etiqueta: "Audio", url: enlace(r.driveFileId!) }, ...docs.map((f) => ({ etiqueta: ETIQUETA[f.kind] ?? "PDF", url: enlace(f.driveId) }))];
+    // Sin ligas de Drive para lo que va adjunto (Ofir, 2026-12-20: Gmail las muestra como adjuntos repetidos). Solo el
+    // audio va por liga cuando no cabe como adjunto, y solo entonces se comparte en Drive con cada destinatario.
+    const noCompartido: string[] = [];
+    if (audio === "enlace") for (const email of (solo ? [] : plan.para.filter((e) => e !== dueño))) {
+      try { await d.compartir(r.driveFileId!, email); } catch (e) { console.error(`correo: no se pudo compartir con ${email}:`, (e as Error).message); noCompartido.push(email); }
+    }
+    const enlaces = audio === "enlace" ? [{ etiqueta: "Audio", url: enlace(r.driveFileId!) }] : [];
     const texto = cuerpo({ titulo: nombre, resumen: r.resumen, enlaces });
     const carpeta = (r.folderId && d.nombreCarpeta ? await d.nombreCarpeta(r.folderId).catch(() => null) : null) ?? r.folderName;
     const serie = sidraDelCorreo(plan.serie, carpeta, plan.lista);
-    const pdf = docs.find((f) => f.kind !== "mareh")!, mareh = docs.find((f) => f.kind === "mareh");
     const html = htmlClase({
       serie, subserie: carpeta && carpeta !== serie ? carpeta : undefined, titulo: nombre, puntos: puntosDe(r.resumen),
-      urlPdf: enlace(pdf.driveId), urlAudio: enlace(r.driveFileId!), urlMareh: mareh ? enlace(mareh.driveId) : undefined,
+      urlAudio: audio === "enlace" ? enlace(r.driveFileId!) : undefined,
     });
     // prueba=true: el script de Gmail lo manda solo a su propia cuenta, pase lo que pase con las listas.
-    await d.mandar({ para: plan.para, asunto: nombre, texto, html, adjuntos, imagenes: [ICONO_PDF], ...(solo ? { prueba: true } : {}) });
+    await d.mandar({ para: plan.para, asunto: nombre, texto, html, adjuntos, imagenes: [], ...(solo ? { prueba: true } : {}) });
     console.log(`correo: clase «${nombre}» mandada a ${plan.para.length} (${plan.lista}), audio ${audio}`);
     return guardar({ estado: "enviado", at: new Date().toISOString(), para: plan.para, lista: plan.lista, adjuntos: adjuntos.map((a) => a.nombre), audio, ...(noCompartido.length ? { noCompartido } : {}) });
   } catch (e) {
