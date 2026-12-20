@@ -4,7 +4,7 @@
     "buildCommand": "npm run r2:map; npm run build"
   },
   "deploy": {
-    "startCommand": "npm run start:prod",
+    "startCommand": "node --import tsx scripts/start-prod.ts",
     "healthcheckPath": "/",
     "healthcheckTimeout": 900,
     "restartPolicyType": "ON_FAILURE"

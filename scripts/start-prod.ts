@@ -38,5 +38,13 @@ if (process.env.OPENAI_API_KEY) {
 
 const next = createRequire(import.meta.url).resolve("next/dist/bin/next");
 const child = spawn(process.execPath, [next, "start", "-p", process.env.PORT || "3000"], { stdio: "inherit", env: process.env });
-for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => child.kill(sig));
-child.on("exit", (code) => process.exit(code ?? 0));
+// Railway sends SIGTERM to the old deployment when a new one goes live: pass it to Next and exit 0 once it stops,
+// so the replacement isn't reported as "crashed". (Started with `node --import tsx`, not npm, so npm doesn't flag it.)
+let stopping = false;
+for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => {
+  stopping = true;
+  console.log(`start: ${sig} -> stopping Next`);
+  child.kill(sig);
+  setTimeout(() => process.exit(0), 10_000).unref();
+});
+child.on("exit", (code) => process.exit(stopping ? 0 : code ?? 0));
