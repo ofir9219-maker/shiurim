@@ -7,7 +7,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { WORK_DIR, STORAGE_DIR, readJson, writeJson } from "../storage";
 import { getRec, patchRec, type CorreoInfo, type Rec, type RecFile } from "../grabadora/store";
-import { accessToken, loadToken } from "../ingest/drive";
+import { accessToken, loadToken, FOLDER_ID } from "../ingest/drive";
 import { ffmpegBin, durationMs } from "../ingest/ffmpeg";
 import { listCollections } from "../center/collections";
 import { getListas, serieDe, destinatarios } from "./listas";
@@ -34,6 +34,14 @@ export function partesDelNombre(nombre: string): { n?: string; temas?: string } 
   return m ? { n: m[1], temas: m[2] } : {};
 }
 const sinExt = (n: string) => n.replace(/\.(m4a|mp3|mp4|pdf|webm|ogg)$/i, "").trim();
+
+/** La sidra que va en el encabezado del correo (pedido de Ofir): la serie del sitio más cercana a la clase; si esa es
+ *  solo la carpeta general de shiurim (o no hay), el nombre de la carpeta de la clase. */
+export function sidraDelCorreo(serie: { name: string; folderId: string } | null | undefined, carpeta: string | undefined, lista: string): string {
+  const general = !serie || serie.folderId === FOLDER_ID() || serie.name.trim() === "שיעורים";
+  if (!general) return serie!.name;
+  return carpeta?.trim() || (lista !== "general" ? lista : serie?.name ?? "");
+}
 
 /** Argumentos de ffmpeg con el título (nombre de la clase) y el álbum (carpeta) del MP3 del correo, en ID3v2.3. */
 export function etiquetasAudio(r: Pick<Rec, "driveName" | "title" | "id" | "folderName">): string[] {
@@ -62,6 +70,8 @@ export function cuerpo(o: { titulo: string; resumen?: string; enlaces: { etiquet
 export type Deps = {
   token: () => Promise<string>;
   parents: (id: string) => Promise<string[]>;
+  /** Nombre actual de una carpeta en Drive (por si Ofir la renombró); null si no se pudo leer. */
+  nombreCarpeta?: (id: string) => Promise<string | null>;
   bajar: (id: string) => Promise<Buffer>;
   compartir: (id: string, email: string) => Promise<void>;
   achicar: (r: Rec, kbps: number) => Promise<Buffer | null>;
@@ -74,6 +84,10 @@ async function gfetch(url: string, init: RequestInit = {}) {
 }
 const realDeps: Deps = {
   token: accessToken,
+  async nombreCarpeta(id) {
+    const r = await gfetch(`${DRIVE}/files/${encodeURIComponent(id)}?fields=name&supportsAllDrives=true`);
+    return r.ok ? ((await r.json()) as { name?: string }).name?.trim() || null : null;
+  },
   async parents(id) {
     const r = await gfetch(`${DRIVE}/files/${encodeURIComponent(id)}?fields=parents&supportsAllDrives=true`);
     return r.ok ? ((await r.json()) as { parents?: string[] }).parents ?? [] : [];
@@ -182,10 +196,11 @@ export async function enviarCorreoClase(id: string, opt: { reenviar?: boolean; s
     }
     const enlaces = [{ etiqueta: "Audio", url: enlace(r.driveFileId!) }, ...docs.map((f) => ({ etiqueta: ETIQUETA[f.kind] ?? "PDF", url: enlace(f.driveId) }))];
     const texto = cuerpo({ titulo: nombre, resumen: r.resumen, enlaces });
-    const serie = plan.serie?.name ?? (plan.lista !== "general" ? plan.lista : r.folderName ?? "");
+    const carpeta = (r.folderId && d.nombreCarpeta ? await d.nombreCarpeta(r.folderId).catch(() => null) : null) ?? r.folderName;
+    const serie = sidraDelCorreo(plan.serie, carpeta, plan.lista);
     const pdf = docs.find((f) => f.kind !== "mareh")!, mareh = docs.find((f) => f.kind === "mareh");
     const html = htmlClase({
-      serie, subserie: r.folderName && r.folderName !== serie ? r.folderName : undefined, titulo: nombre, puntos: puntosDe(r.resumen),
+      serie, subserie: carpeta && carpeta !== serie ? carpeta : undefined, titulo: nombre, puntos: puntosDe(r.resumen),
       urlPdf: enlace(pdf.driveId), urlAudio: enlace(r.driveFileId!), urlMareh: mareh ? enlace(mareh.driveId) : undefined,
     });
     // prueba=true: el script de Gmail lo manda solo a su propia cuenta, pase lo que pase con las listas.
