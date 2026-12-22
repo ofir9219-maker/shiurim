@@ -3,7 +3,7 @@
 export const dynamic = "force-static";
 
 const SW = `
-const CACHE = "grabadora-v1";
+const CACHE = "grabadora-v2";
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil((async () => {
   for (const k of await caches.keys()) if (k !== CACHE) await caches.delete(k);
